@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>羽毛球回合手工标注</title>
+<style>
+  :root{
+    --bg:#14181d; --panel:#1b2027; --line:#2b323c; --fg:#e6edf3; --dim:#8b97a6;
+    --accent:#2ecc71; --warn:#f0a020; --play:#ff4d4d;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--fg);font:14px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;
+       display:flex;flex-direction:column;overflow:hidden}
+  #top{display:flex;align-items:center;gap:12px;padding:8px 14px;border-bottom:1px solid var(--line);
+       background:var(--panel);flex:none}
+  #top h1{font-size:15px;margin:0;font-weight:600}
+  #hint{color:var(--dim);font-size:12.5px}
+  #hint b{color:var(--fg);font-weight:600}
+  #stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;
+         background:#000;position:relative;overflow:hidden}
+  video{max-width:100%;max-height:100%;width:auto;height:auto;display:block;cursor:crosshair}
+  #toast{position:absolute;left:50%;top:16px;transform:translateX(-50%);padding:8px 16px;border-radius:8px;
+         background:rgba(240,160,32,.95);color:#1a1a1a;font-weight:600;opacity:0;transition:opacity .2s;
+         pointer-events:none;white-space:nowrap}
+  #toast.on{opacity:1}
+  #controls{flex:none;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--panel);
+            border-top:1px solid var(--line);flex-wrap:wrap}
+  button{background:#252c35;color:var(--fg);border:1px solid var(--line);border-radius:6px;
+         padding:6px 12px;cursor:pointer;font-size:13px}
+  button:hover{background:#2f3844}
+  button.primary{background:#2b6cb0;border-color:#2b6cb0}
+  button.primary:hover{background:#3182ce}
+  #time{font-variant-numeric:tabular-nums;font-size:18px;font-weight:600;min-width:150px}
+  #time small{color:var(--dim);font-weight:400;font-size:12px}
+  select,input[type=range]{accent-color:#2b6cb0}
+  select{background:#252c35;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+  #bottom{flex:none;display:flex;flex-direction:column;border-top:1px solid var(--line);background:var(--panel)}
+  #tlbox{padding:8px 12px 4px}
+  canvas{width:100%;height:96px;display:block;cursor:pointer;border-radius:6px;background:#10141a}
+  #panel{display:flex;min-height:0;max-height:32vh;border-top:1px solid var(--line)}
+  #listwrap{flex:1;overflow:auto}
+  table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+  th,td{padding:5px 10px;border-bottom:1px solid var(--line);text-align:left;font-size:13px;white-space:nowrap}
+  th{position:sticky;top:0;background:#20262e;color:var(--dim);font-weight:500;z-index:1}
+  tr.hl{background:#22303d}
+  tr.pending td{color:var(--warn)}
+  td.num{color:var(--dim);width:46px}
+  td input{width:86px;background:#10141a;color:var(--fg);border:1px solid var(--line);border-radius:4px;
+           padding:2px 6px;font:inherit;font-variant-numeric:tabular-nums}
+  td input:focus{outline:1px solid #2b6cb0}
+  .del{background:transparent;border:none;color:#c05050;cursor:pointer;font-size:15px;padding:0 4px}
+  .del:hover{color:#ff6b6b}
+  #stats{color:var(--dim);font-size:12.5px;margin-left:auto}
+  #side{flex:none;width:250px;border-left:1px solid var(--line);padding:10px 12px;display:flex;
+        flex-direction:column;gap:8px;background:#171c22}
+  #side h3{margin:0 0 2px;font-size:13px;color:var(--dim);font-weight:500}
+  #side button{width:100%}
+  #side .row{display:flex;gap:6px}
+  #side .row button{width:auto;flex:1}
+  #emptylist{color:var(--dim);padding:16px;text-align:center;font-size:13px}
+</style>
+</head>
+<body>
+
+<div id="top">
+  <h1>羽毛球回合手工标注</h1>
+  <span id="hint">视频区 <b>左键 = 回合开始</b>，<b>右键 = 回合结束</b>　|　<b>空格</b> 播放/暂停　<b>←/→</b> ±1s　<b>Shift+←/→</b> ±5s</span>
+</div>
+
+<div id="stage">
+  <video id="v" src="annot.mp4" preload="auto" playsinline></video>
+  <div id="toast"></div>
+</div>
+
+<div id="controls">
+  <button id="play" class="primary">播放</button>
+  <button id="b1">-1s</button>
+  <button id="p1">+1s</button>
+  <span id="time">00:00.00<small> / 00:00.00</small></span>
+  <label style="color:var(--dim);font-size:12.5px">速度
+    <select id="speed">
+      <option value="0.5">0.5×</option>
+      <option value="0.75">0.75×</option>
+      <option value="1" selected>1×</option>
+      <option value="1.25">1.25×</option>
+      <option value="1.5">1.5×</option>
+      <option value="2">2×</option>
+    </select>
+  </label>
+  <label style="color:var(--dim);font-size:12.5px">音量
+    <input id="vol" type="range" min="0" max="1" step="0.01" value="1" style="width:90px;vertical-align:middle">
+  </label>
+  <span id="stats"></span>
+</div>
+
+<div id="bottom">
+  <div id="tlbox"><canvas id="cv"></canvas></div>
+  <div id="panel">
+    <div id="listwrap">
+      <table>
+        <thead><tr><th class="num">#</th><th>开始 (秒)</th><th>结束 (秒)</th><th>时长</th><th></th></tr></thead>
+        <tbody id="tb"></tbody>
+      </table>
+      <div id="emptylist">还没有标注。视频区左键开始、右键结束。</div>
+    </div>
+    <div id="side">
+      <h3>导出 / 存档</h3>
+      <button id="csv">导出 CSV</button>
+      <button id="json">导出 JSON</button>
+      <div class="row">
+        <button id="undo" title="撤销最后一条">撤销</button>
+        <button id="clear">清空</button>
+      </div>
+      <h3 style="margin-top:6px">状态</h3>
+      <div id="status" style="font-size:12.5px;color:var(--dim)"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const video = document.getElementById('v');
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const tb = document.getElementById('tb');
+const emptyEl = document.getElementById('emptylist');
+const toastEl = document.getElementById('toast');
+const timeEl = document.getElementById('time');
+const statsEl = document.getElementById('stats');
+const statusEl = document.getElementById('status');
+const playBtn = document.getElementById('play');
+const SAVE_KEY = 'badminton_annot_v1';
+
+let rallies = [];      // [{s,e}]
+let pending = null;    // 未结束的开始时间
+let selected = -1;
+let dur = 0;
+let hoverX = null;
+let dragging = false;
+
+/* ---------- 工具 ---------- */
+const clamp = (x,a,b) => x < a ? a : x > b ? b : x;
+
+function fmt(t, withHours) {
+  if (!isFinite(t) || t < 0) t = 0;
+  const cs = Math.round(t * 100);
+  const h = Math.floor(cs / 360000);
+  const m = Math.floor(cs / 6000) % 60;
+  const s = Math.floor(cs / 100) % 60;
+  const c = cs % 100;
+  const p2 = n => String(n).padStart(2, '0');
+  return withHours && h > 0
+    ? `${h}:${p2(m)}:${p2(s)}.${p2(c)}`
+    : `${p2(m)}:${p2(s)}.${p2(c)}`;
+}
+
+function parseTime(str) {
+  str = String(str).trim();
+  if (!str) return NaN;
+  const parts = str.split(':').map(Number);
+  if (parts.some(isNaN)) return NaN;
+  let t = 0;
+  for (const p of parts) t = t * 60 + p;
+  return t;
+}
+
+let toastTimer = 0;
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('on'), 1300);
+}
+
+/* ---------- 状态存取 ---------- */
+function save() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({
+      rallies, pending, time: video.currentTime || 0
+    }));
+  } catch (e) {}
+  updateStatus();
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (d && Array.isArray(d.rallies)) {
+      rallies = d.rallies.filter(r => typeof r.s === 'number' && typeof r.e === 'number');
+      pending = typeof d.pending === 'number' ? d.pending : null;
+      return typeof d.time === 'number' ? d.time : 0;
+    }
+  } catch (e) {}
+  return null;
+}
+
+/* ---------- 标记 ---------- */
+function markStart() {
+  if (pending !== null) {
+    toast('已有未结束的回合（' + fmt(pending) + '），请先右键结束');
+    return;
+  }
+  pending = video.currentTime;
+  selected = -1;
+  render();
+  save();
+  toast('回合开始 @ ' + fmt(pending));
+}
+
+function markEnd() {
+  if (pending === null) {
+    toast('还没有开始标记，请先左键标记开始');
+    return;
+  }
+  const t = video.currentTime;
+  if (t - pending < 0.2) {
+    toast('区间只有 ' + (t - pending).toFixed(2) + 's，已忽略');
+    return;
+  }
+  rallies.push({ s: pending, e: t });
+  pending = null;
+  selected = rallies.length - 1;
+  render();
+  save();
+  toast('回合结束 @ ' + fmt(t) + '，共 ' + (t - rallies[selected].s).toFixed(2) + 's');
+}
+
+/* ---------- 渲染 ---------- */
+function updateStats() {
+  const total = rallies.reduce((a, r) => a + (r.e - r.s), 0);
+  statsEl.textContent = `回合 ${rallies.length} 个｜标注总时长 ${total.toFixed(1)}s`;
+  timeEl.innerHTML = `${fmt(video.currentTime)}<small> / ${fmt(dur)}</small>`;
+}
+
+function updateStatus() {
+  statusEl.innerHTML = `已记录 <b style="color:var(--fg)">${rallies.length}</b> 个回合` +
+    (pending !== null ? `<br><span style="color:var(--warn)">进行中：${fmt(pending)}</span>` : '') +
+    `<br>自动保存在本浏览器（localStorage）`;
+}
+
+function render() {
+  tb.innerHTML = '';
+  emptyEl.style.display = (rallies.length === 0 && pending === null) ? '' : 'none';
+
+  rallies.forEach((r, i) => {
+    const tr = document.createElement('tr');
+    if (i === selected) tr.className = 'hl';
+    tr.innerHTML = `<td class="num">${i + 1}</td>
+      <td><input data-i="${i}" data-k="s" value="${r.s.toFixed(2)}"></td>
+      <td><input data-i="${i}" data-k="e" value="${r.e.toFixed(2)}"></td>
+      <td>${(r.e - r.s).toFixed(2)}s</td>
+      <td><button class="del" data-del="${i}" title="删除">✕</button></td>`;
+    tr.addEventListener('click', (ev) => {
+      if (ev.target.tagName === 'INPUT' || ev.target.classList.contains('del')) return;
+      selected = i;
+      video.currentTime = rallies[i].s;
+      render();
+    });
+    tb.appendChild(tr);
+  });
+
+  if (pending !== null) {
+    const tr = document.createElement('tr');
+    tr.className = 'pending';
+    tr.innerHTML = `<td class="num">—</td>
+      <td><input data-k="pending" value="${pending.toFixed(2)}"></td>
+      <td colspan="2">进行中…（右键结束）</td>
+      <td><button class="del" id="cancelPending" title="取消">✕</button></td>`;
+    tb.appendChild(tr);
+    tb.querySelector('#cancelPending').addEventListener('click', () => {
+      pending = null; render(); save();
+    });
+  }
+
+  tb.querySelectorAll('input[data-k]').forEach(inp => {
+    inp.addEventListener('change', () => {
+      const v = parseTime(inp.value);
+      if (!isFinite(v)) { render(); toast('时间格式不对'); return; }
+      if (inp.dataset.k === 'pending') {
+        pending = clamp(v, 0, dur || v);
+      } else {
+        const i = +inp.dataset.i, k = inp.dataset.k;
+        let r = rallies[i];
+        r[k] = clamp(v, 0, dur || v);
+        if (r.e <= r.s) { toast('结束必须大于开始'); render(); return; }
+      }
+      render(); save();
+    });
+  });
+  tb.querySelectorAll('button[data-del]').forEach(b => {
+    b.addEventListener('click', () => {
+      const i = +b.dataset.del;
+      rallies.splice(i, 1);
+      if (selected >= rallies.length) selected = rallies.length - 1;
+      render(); save();
+    });
+  });
+
+  updateStats();
+  updateStatus();
+  draw();
+  const wrap = document.getElementById('listwrap');
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+/* ---------- 时间轴绘制 ---------- */
+let W = 0, H = 0;
+const PAD = 12;
+
+function fitCanvas() {
+  const r = cv.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.max(1, Math.round(r.width * dpr));
+  cv.height = Math.max(1, Math.round(r.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  W = r.width; H = r.height;
+  draw();
+}
+
+const xOf = t => PAD + (dur > 0 ? t / dur : 0) * (W - 2 * PAD);
+const tOf = x => clamp((x - PAD) / Math.max(1, W - 2 * PAD) * dur, 0, dur);
+
+function draw() {
+  if (!W) return;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#10141a';
+  ctx.fillRect(0, 0, W, H);
+  if (!dur) return;
+
+  const yTop = 30, yBot = 58;
+
+  // 刻度和标签
+  ctx.font = '11px "Segoe UI",sans-serif';
+  ctx.textBaseline = 'top';
+  const step = dur > 900 ? 120 : dur > 400 ? 60 : 30;
+  const minor = step / 6;
+  for (let t = 0; t <= dur + 1e-6; t += minor) {
+    const x = xOf(t);
+    const major = Math.abs(t % step) < 1e-6 || Math.abs(t % step - step) < 1e-6;
+    ctx.strokeStyle = major ? '#3a4552' : '#232a33';
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x) + .5, H - (major ? 22 : 12));
+    ctx.lineTo(Math.round(x) + .5, H - 4);
+    ctx.stroke();
+    if (major) {
+      ctx.fillStyle = '#7d8896';
+      const label = fmt(t, true);
+      const tw = ctx.measureText(label).width;
+      ctx.fillText(label, clamp(x - tw / 2, 2, W - tw - 2), H - 38);
+    }
+  }
+
+  // 基底条
+  ctx.fillStyle = '#1a2028';
+  ctx.fillRect(PAD, yTop, W - 2 * PAD, yBot - yTop);
+
+  // 已标注区间
+  rallies.forEach((r, i) => {
+    const x1 = xOf(r.s), x2 = xOf(r.e);
+    ctx.fillStyle = i === selected ? 'rgba(46,204,113,.55)' : 'rgba(46,204,113,.32)';
+    ctx.fillRect(x1, yTop, Math.max(1.5, x2 - x1), yBot - yTop);
+    ctx.strokeStyle = '#2ecc71';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x1 + .5, yTop + .5, Math.max(1, x2 - x1 - 1), yBot - yTop - 1);
+  });
+
+  // 进行中的回合
+  if (pending !== null) {
+    const x1 = xOf(pending), x2 = xOf(video.currentTime);
+    ctx.fillStyle = 'rgba(240,160,32,.28)';
+    ctx.fillRect(x1, yTop, Math.max(1, x2 - x1), yBot - yTop);
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = '#f0a020';
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x1) + .5, yTop - 4);
+    ctx.lineTo(Math.round(x1) + .5, H - 4);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 悬停
+  if (hoverX !== null && !dragging) {
+    ctx.strokeStyle = 'rgba(255,255,255,.25)';
+    ctx.beginPath();
+    ctx.moveTo(Math.round(hoverX) + .5, 4);
+    ctx.lineTo(Math.round(hoverX) + .5, H - 4);
+    ctx.stroke();
+    const label = fmt(tOf(hoverX));
+    ctx.font = '11px "Segoe UI",sans-serif';
+    const tw = ctx.measureText(label).width;
+    const bx = clamp(hoverX - tw / 2 - 5, 2, W - tw - 12);
+    ctx.fillStyle = 'rgba(0,0,0,.7)';
+    ctx.fillRect(bx, 4, tw + 10, 16);
+    ctx.fillStyle = '#dfe7ef';
+    ctx.fillText(label, bx + 5, 7);
+  }
+
+  // 播放头
+  const x = xOf(video.currentTime);
+  ctx.strokeStyle = '#ff4d4d';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, 6);
+  ctx.lineTo(x, H - 2);
+  ctx.stroke();
+  ctx.fillStyle = '#ff4d4d';
+  ctx.beginPath();
+  ctx.moveTo(x - 5, 2);
+  ctx.lineTo(x + 5, 2);
+  ctx.lineTo(x, 10);
+  ctx.closePath();
+  ctx.fill();
+}
+
+/* ---------- 播放器控制 ---------- */
+function togglePlay() {
+  if (video.paused) video.play().catch(() => {});
+  else video.pause();
+}
+
+video.addEventListener('play', () => { playBtn.textContent = '暂停'; });
+video.addEventListener('pause', () => { playBtn.textContent = '播放'; });
+video.addEventListener('timeupdate', () => { updateStats(); draw(); });
+video.addEventListener('seeked', () => { updateStats(); draw(); });
+video.addEventListener('loadedmetadata', () => {
+  dur = video.duration;
+  const t = load();
+  if (t) video.currentTime = clamp(t, 0, dur - .05);
+  render();
+  requestAnimationFrame(fitCanvas);
+});
+video.addEventListener('error', () => toast('视频加载失败：' + (video.error && video.error.code)));
+
+playBtn.addEventListener('click', togglePlay);
+document.getElementById('b1').addEventListener('click', () => { video.currentTime = clamp(video.currentTime - 1, 0, dur); });
+document.getElementById('p1').addEventListener('click', () => { video.currentTime = clamp(video.currentTime + 1, 0, dur); });
+document.getElementById('speed').addEventListener('change', e => { video.playbackRate = +e.target.value; });
+document.getElementById('vol').addEventListener('input', e => { video.volume = +e.target.value; });
+
+// 视频区左右键
+document.getElementById('stage').addEventListener('mousedown', e => {
+  if (e.target !== video) return;
+  if (e.button === 0) { e.preventDefault(); markStart(); }
+  else if (e.button === 2) { e.preventDefault(); markEnd(); }
+});
+document.getElementById('stage').addEventListener('contextmenu', e => e.preventDefault());
+
+// 快捷键
+document.addEventListener('keydown', e => {
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+  const step = e.shiftKey ? 5 : 1;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); video.currentTime = clamp(video.currentTime - step, 0, dur); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); video.currentTime = clamp(video.currentTime + step, 0, dur); }
+  else if (e.key === 'Delete' && selected >= 0) {
+    e.preventDefault();
+    rallies.splice(selected, 1);
+    selected = -1;
+    render(); save();
+  }
+});
+
+// 时间轴交互
+cv.addEventListener('pointerdown', e => {
+  dragging = true;
+  cv.setPointerCapture(e.pointerId);
+  const r = cv.getBoundingClientRect();
+  video.currentTime = clamp(tOf(e.clientX - r.left), 0, dur);
+});
+cv.addEventListener('pointermove', e => {
+  const r = cv.getBoundingClientRect();
+  hoverX = e.clientX - r.left;
+  if (dragging) video.currentTime = clamp(tOf(hoverX), 0, dur);
+  draw();
+});
+cv.addEventListener('pointerup', e => {
+  dragging = false;
+  try { cv.releasePointerCapture(e.pointerId); } catch (_) {}
+  draw();
+});
+cv.addEventListener('pointerleave', () => { hoverX = null; draw(); });
+
+/* ---------- 导出 ---------- */
+function download(name, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+
+document.getElementById('csv').addEventListener('click', () => {
+  const lines = ['idx,start_s,end_s,duration_s,start_hms,end_hms'];
+  rallies.forEach((r, i) => {
+    lines.push([i + 1, r.s.toFixed(3), r.e.toFixed(3), (r.e - r.s).toFixed(3),
+      fmt(r.s, true), fmt(r.e, true)].join(','));
+  });
+  download('rallies_manual.csv', '\ufeff' + lines.join('\r\n') + '\r\n', 'text/csv;charset=utf-8');
+  toast('已导出 ' + rallies.length + ' 条 CSV');
+});
+
+document.getElementById('json').addEventListener('click', () => {
+  const data = {
+    video: 'annot.mp4',
+    video_duration_s: +dur.toFixed(3),
+    exported_at: new Date().toISOString(),
+    count: rallies.length,
+    pending,
+    rallies: rallies.map((r, i) => ({
+      idx: i + 1,
+      start_s: +r.s.toFixed(3),
+      end_s: +r.e.toFixed(3),
+      duration_s: +(r.e - r.s).toFixed(3)
+    }))
+  };
+  download('rallies_manual.json', JSON.stringify(data, null, 2), 'application/json');
+  toast('已导出 JSON');
+});
+
+document.getElementById('undo').addEventListener('click', () => {
+  if (pending !== null) { pending = null; render(); save(); toast('已取消进行中的回合'); return; }
+  if (!rallies.length) return;
+  rallies.pop();
+  selected = -1;
+  render(); save();
+  toast('已撤销最后一条');
+});
+
+document.getElementById('clear').addEventListener('click', () => {
+  if (!rallies.length && pending === null) return;
+  if (!confirm('确定清空全部 ' + rallies.length + ' 条标注？此操作不可恢复。')) return;
+  rallies = []; pending = null; selected = -1;
+  render(); save();
+});
+
+window.addEventListener('resize', fitCanvas);
+new ResizeObserver(fitCanvas).observe(cv);
+
+render();
+})();
+</script>
+</body>
+</html>

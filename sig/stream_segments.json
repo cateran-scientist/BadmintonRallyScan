@@ -1,0 +1,200 @@
+[
+ {
+  "start": 77.39,
+  "end": 83.67,
+  "hits": 5,
+  "motion": 0.0458,
+  "duration": 6.28,
+  "intensity": 0.76,
+  "score": 4.8
+ },
+ {
+  "start": 91.85,
+  "end": 105.13,
+  "hits": 14,
+  "motion": 0.075,
+  "duration": 13.28,
+  "intensity": 1.25,
+  "score": 16.6
+ },
+ {
+  "start": 153.3,
+  "end": 166.26,
+  "hits": 10,
+  "motion": 0.0754,
+  "duration": 12.96,
+  "intensity": 1.26,
+  "score": 16.3
+ },
+ {
+  "start": 179.52,
+  "end": 190.87,
+  "hits": 11,
+  "motion": 0.062,
+  "duration": 11.35,
+  "intensity": 1.03,
+  "score": 11.7
+ },
+ {
+  "start": 200.6,
+  "end": 221.55,
+  "hits": 18,
+  "motion": 0.0747,
+  "duration": 20.95,
+  "intensity": 1.24,
+  "score": 26.0
+ },
+ {
+  "start": 229.8,
+  "end": 236.7,
+  "hits": 6,
+  "motion": 0.0496,
+  "duration": 6.9,
+  "intensity": 0.83,
+  "score": 5.7
+ },
+ {
+  "start": 245.82,
+  "end": 253.8,
+  "hits": 4,
+  "motion": 0.0817,
+  "duration": 7.98,
+  "intensity": 1.36,
+  "score": 10.9
+ },
+ {
+  "start": 255.81,
+  "end": 261.65,
+  "hits": 5,
+  "motion": 0.056,
+  "duration": 5.84,
+  "intensity": 0.93,
+  "score": 5.4
+ },
+ {
+  "start": 267.66,
+  "end": 276.97,
+  "hits": 10,
+  "motion": 0.0799,
+  "duration": 9.31,
+  "intensity": 1.33,
+  "score": 12.4
+ },
+ {
+  "start": 287.67,
+  "end": 296.32,
+  "hits": 6,
+  "motion": 0.0779,
+  "duration": 8.65,
+  "intensity": 1.3,
+  "score": 11.2
+ },
+ {
+  "start": 315.9,
+  "end": 324.76,
+  "hits": 9,
+  "motion": 0.0717,
+  "duration": 8.86,
+  "intensity": 1.19,
+  "score": 10.5
+ },
+ {
+  "start": 330.52,
+  "end": 338.74,
+  "hits": 5,
+  "motion": 0.0678,
+  "duration": 8.22,
+  "intensity": 1.13,
+  "score": 9.3
+ },
+ {
+  "start": 343.88,
+  "end": 349.97,
+  "hits": 4,
+  "motion": 0.0486,
+  "duration": 6.09,
+  "intensity": 0.81,
+  "score": 4.9
+ },
+ {
+  "start": 365.22,
+  "end": 371.02,
+  "hits": 4,
+  "motion": 0.0484,
+  "duration": 5.8,
+  "intensity": 0.81,
+  "score": 4.7
+ },
+ {
+  "start": 375.27,
+  "end": 381.27,
+  "hits": 4,
+  "motion": 0.0588,
+  "duration": 6.0,
+  "intensity": 0.98,
+  "score": 5.9
+ },
+ {
+  "start": 390.57,
+  "end": 395.68,
+  "hits": 5,
+  "motion": 0.0474,
+  "duration": 5.11,
+  "intensity": 0.79,
+  "score": 4.0
+ },
+ {
+  "start": 408.06,
+  "end": 417.76,
+  "hits": 7,
+  "motion": 0.0425,
+  "duration": 9.7,
+  "intensity": 0.71,
+  "score": 6.9
+ },
+ {
+  "start": 424.79,
+  "end": 432.16,
+  "hits": 6,
+  "motion": 0.0692,
+  "duration": 7.37,
+  "intensity": 1.15,
+  "score": 8.5
+ },
+ {
+  "start": 454.6,
+  "end": 462.41,
+  "hits": 6,
+  "motion": 0.0539,
+  "duration": 7.81,
+  "intensity": 0.9,
+  "score": 7.0
+ },
+ {
+  "start": 494.46,
+  "end": 497.88,
+  "hits": 4,
+  "motion": 0.0645,
+  "duration": 3.42,
+  "intensity": 1.08,
+  "score": 3.7
+ },
+ {
+  "start": 527.95,
+  "end": 533.02,
+  "hits": 4,
+  "motion": 0.0539,
+  "duration": 5.07,
+  "intensity": 0.9,
+  "score": 4.6
+ },
+ {
+  "start": 570.46,
+  "end": 591.74,
+  "hits": 20,
+  "motion": 0.0603,
+  "duration": 21.28,
+  "intensity": 1.0,
+  "score": 21.3
+ }
+]

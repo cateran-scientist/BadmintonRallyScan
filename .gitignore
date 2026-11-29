@@ -1,0 +1,63 @@
+# ============ 视频（体积过大，不入库） ============
+*.mp4
+*.MP4
+*.avi
+*.mov
+*.mkv
+*.flv
+*.wmv
+rallies/
+
+# ============ 模型权重 / 大压缩包 ============
+*.onnx
+*.bin
+*.pt
+*.pth
+*.zip
+ckpts/
+ckpts_raw/
+
+# ============ Python 环境与缓存 ============
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# ============ 中间计算结果（可复现，不入库） ============
+*.npy
+*.npz
+*.pkl
+*.pickle
+
+# ============ 调试截图 / 可视化产物 ============
+chk/
+chk2/
+chk3/
+chk_b/
+chk_bw/
+geo/
+sig/*.png
+sig/*.jpg
+out/*.png
+out/shots/
+*.png
+*.jpg
+*.jpeg
+!TrackNetV3-master/figure/*.png
+
+# ============ 反编译/字符串导出等临时产物 ============
+app_strings.txt
+strx_ascii.txt
+_server.err
+_server.log
+kernel.errors.txt
+*.log
+
+# ============ 本地 Agent / 编辑器 ============
+.workbuddy/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

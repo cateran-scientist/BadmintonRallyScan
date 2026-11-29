@@ -1,0 +1,1 @@
+﻿== v2 参数 gap=4.2 hit_gate=0.034 min_hits=4 min_span=2.5 seg_gate=0.036 ==
