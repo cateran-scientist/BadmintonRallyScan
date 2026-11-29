@@ -200,7 +200,7 @@ def bootstrap_annot(path):
 
 def probe(path):
     r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries',
-                        'format=duration:stream=codec_type,codec_name,width,height',
+                        'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate',
                         '-of', 'json', path], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:300])
@@ -208,8 +208,15 @@ def probe(path):
     dur = float(j.get('format', {}).get('duration') or 0)
     v = next((s for s in j.get('streams', []) if s.get('codec_type') == 'video'), {})
     a = next((s for s in j.get('streams', []) if s.get('codec_type') == 'audio'), None)
+    fps = 0.0
+    try:
+        num, den = (v.get('avg_frame_rate') or '0/0').split('/')
+        if float(den):
+            fps = round(float(num) / float(den), 3)
+    except Exception:
+        pass
     return dict(duration=round(dur, 3), vcodec=v.get('codec_name', ''),
-                width=v.get('width', 0), height=v.get('height', 0),
+                width=v.get('width', 0), height=v.get('height', 0), fps=fps,
                 has_audio=a is not None, acodec=(a or {}).get('codec_name', ''))
 
 

@@ -21,6 +21,7 @@
   #stage{flex:1;min-height:0;background:#000;position:relative;display:flex;
          align-items:center;justify-content:center}
   video{max-width:100%;max-height:100%;display:block}
+  #smoothCv{position:absolute;display:none;pointer-events:none;z-index:2;background:#000}
   #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
          color:#5b6878;font-size:14px;background:#0d1116}
   #lives{position:absolute;top:14px;left:50%;transform:translateX(-50%);display:none;
@@ -176,6 +177,7 @@
     <div id="stage" tabindex="0">
       <div id="empty">点击右侧「打开视频」选择文件</div>
       <video id="v" preload="auto" playsinline></video>
+      <canvas id="smoothCv" aria-hidden="true"></canvas>
       <div id="markTip">人标回合：左键=发球　右键=死球（点回合内改边界，点回合外改相邻回合）</div>
       <div id="lives">
         <div id="liveMan">
@@ -261,8 +263,8 @@
     </div>
     <div id="tlbox">
       <div id="tlhead">
-        <span title="浅蓝 &lt;5s，深蓝 ≥5s"><i class="sw" style="background:#1c6fca"></i>人标回合</span>
-        <span title="浅绿 &lt;5s，深绿 ≥5s"><i class="sw" style="background:#1c9a62"></i>机标回合</span>
+        <span title="深蓝 &lt;5s，浅蓝 ≥5s"><i class="sw" style="background:linear-gradient(90deg,#0f386e,#6cb0ff)"></i>人标回合</span>
+        <span title="深绿 &lt;5s，浅绿 ≥5s"><i class="sw" style="background:linear-gradient(90deg,#093c29,#58ca8a)"></i>机标回合</span>
         <span><i class="sw" style="background:#64d2ff"></i>人标击球</span>
         <span><i class="sw" style="background:#ff5e5e"></i>标记干扰</span>
         <span><i class="sw" style="background:#8bd450"></i>机标击球</span>
@@ -331,6 +333,7 @@ const $ = id => document.getElementById(id);
 const video = $('v'), cv = $('cv'), ctx = cv.getContext('2d');
 const D = {
   path: null, name: '', duration: 0, token: null, proxyToken: null,
+  fps: 30, rate: 1,
   manual: [], auto: [], pending: null, marking: false,
   view0: 0, span: 600, showSig: false,
   det: null,          // {start,end,processed,progress,running,paused,in_rally}
@@ -404,15 +407,17 @@ function manualMerged(){
    相邻回合如果因此贴上，就在两者原来空档的中点处切开，互不侵占。 */
 const RALLY_PAD = 1.0;
 const SHORT_RALLY = 5.0;
-/* 时间轴配色：短回合浅、长回合深（阈值与「长回合」筛选一致） */
+/* 时间轴配色：短回合用深色（退到背景里）、长回合用浅色（在黑底上更醒目）。
+   阈值与「长回合」筛选一致；边框跟填色同色系，深块用亮一档的边勾出轮廓，
+   浅块用更亮的边压住边缘。 */
 function rallyColor(src, dur){
   const long = dur >= SHORT_RALLY;
   if (src === 'manual') return long
-    ? ['rgba(23,86,158,.72)', '#1c6fca']     // 深蓝
-    : ['rgba(74,158,255,.24)', 'rgba(120,190,255,.75)'];  // 浅蓝
+    ? ['rgba(108,176,255,.86)', '#c6e0ff']   // 浅蓝
+    : ['rgba(15,56,110,.92)', '#2a68ad'];    // 深蓝
   return long
-    ? ['rgba(18,116,74,.72)', '#1c9a62']     // 深绿
-    : ['rgba(46,204,113,.24)', 'rgba(126,230,166,.8)'];   // 浅绿
+    ? ['rgba(88,202,138,.86)', '#bdf0d3']    // 浅绿
+    : ['rgba(9,60,41,.92)', '#1a7950'];      // 深绿
 }
 function padRallies(list){
   const dur = D.duration || Infinity;
@@ -572,15 +577,151 @@ $('vol').oninput = e => {
 $('muteBtn').onclick = () => { video.muted = !video.muted; syncVolIcon(); };
 video.addEventListener('volumechange', syncVolIcon);
 syncVolIcon();
+/* ---------- 0.5× 平滑慢放：相邻帧交叉混合 ----------
+   浏览器在 0.5× 时会把每个源帧重复显示两次，30fps 视频实际只有 15fps 的视觉更新。
+   这里用三个离屏 canvas 轮流保存相邻源帧，在每个显示帧里按时间做交叉淡化，
+   让输出仍有 60fps 的连续变化；快速挥拍会有轻微拖影，但比逐帧跳动顺滑。 */
+const slowCv = $('smoothCv');
+const slowCtx = slowCv.getContext('2d', {alpha: false});
+const slow = {
+  on: false, raf: 0, vfc: 0, cw: 0, ch: 0,
+  old: null, neu: null, spare: null, start: 0
+};
+function slowSupported(){ return typeof video.requestVideoFrameCallback === 'function'; }
+function slowContext(cv){ return cv.getContext('2d', {alpha: false}); }
+function slowMakeBuffers(){
+  if (slow.old) return;
+  slow.old = document.createElement('canvas');
+  slow.neu = document.createElement('canvas');
+  slow.spare = document.createElement('canvas');
+}
+function slowDraw(w){
+  if (!slow.on || !slow.cw || !slow.old || !slow.neu) return;
+  slowCtx.globalAlpha = 1;
+  if (w >= 0.995){
+    slowCtx.drawImage(slow.neu, 0, 0, slow.cw, slow.ch);
+    return;
+  }
+  slowCtx.drawImage(slow.old, 0, 0, slow.cw, slow.ch);
+  if (w > 0){
+    slowCtx.globalAlpha = w;
+    slowCtx.drawImage(slow.neu, 0, 0, slow.cw, slow.ch);
+    slowCtx.globalAlpha = 1;
+  }
+}
+function slowLayout(){
+  if (!slow.on) return;
+  const vr = video.getBoundingClientRect(), sr = $('stage').getBoundingClientRect();
+  if (vr.width < 2 || vr.height < 2) return;
+  slowCv.style.left = (vr.left - sr.left) + 'px';
+  slowCv.style.top = (vr.top - sr.top) + 'px';
+  slowCv.style.width = vr.width + 'px';
+  slowCv.style.height = vr.height + 'px';
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cw = Math.max(1, Math.round(vr.width * dpr));
+  const ch = Math.max(1, Math.round(vr.height * dpr));
+  if (cw !== slow.cw || ch !== slow.ch){
+    slow.cw = cw; slow.ch = ch;
+    slowCv.width = cw; slowCv.height = ch;
+    slowMakeBuffers();
+    for (const c of [slow.old, slow.neu, slow.spare]){ c.width = cw; c.height = ch; }
+  }
+}
+function slowReset(){
+  if (!slow.on || !slow.cw || video.readyState < 2) return;
+  slowMakeBuffers();
+  for (const c of [slow.old, slow.neu, slow.spare]){
+    if (c.width !== slow.cw || c.height !== slow.ch){ c.width = slow.cw; c.height = slow.ch; }
+  }
+  slowContext(slow.old).drawImage(video, 0, 0, slow.cw, slow.ch);
+  slowContext(slow.neu).drawImage(video, 0, 0, slow.cw, slow.ch);
+  slow.start = performance.now();
+  slowDraw(1);
+}
+function slowFrame(){
+  if (!slow.on) return;
+  if (!slow.old || !slow.cw){ slowReset(); }
+  if (slow.old && slow.cw){
+    slowContext(slow.spare).drawImage(video, 0, 0, slow.cw, slow.ch);
+    const t = slow.old;
+    slow.old = slow.neu;
+    slow.neu = slow.spare;
+    slow.spare = t;
+    slow.start = performance.now();
+  }
+  slow.vfc = video.paused ? 0 : video.requestVideoFrameCallback(slowFrame);
+}
+function slowTick(){
+  slow.raf = 0;
+  if (!slow.on) return;
+  if (!video.paused && slow.old && slow.neu){
+    const fps = Math.max(1, D.fps || 30);
+    const dur = 1000 / (fps * Math.max(0.05, video.playbackRate || 1));
+    const w = Math.min(1, Math.max(0, (performance.now() - slow.start) / dur));
+    slowDraw(w);
+  }
+  slow.raf = requestAnimationFrame(slowTick);
+}
+function slowStartLoop(){
+  if (!slow.raf) slow.raf = requestAnimationFrame(slowTick);
+}
+function slowStopLoop(){
+  if (slow.raf) cancelAnimationFrame(slow.raf);
+  slow.raf = 0;
+}
+function slowScheduleFrame(){
+  if (slow.vfc && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(slow.vfc);
+  slow.vfc = 0;
+  if (slow.on && !video.paused) slow.vfc = video.requestVideoFrameCallback(slowFrame);
+}
+function smoothEnable(){
+  if (!slowSupported() || !D.path) return;
+  if (slow.on){ slowLayout(); return; }
+  if (video.readyState < 2){ return; }
+  slow.on = true;
+  slowCv.style.display = 'block';
+  video.style.opacity = '0';
+  slowLayout();
+  if (!slow.cw){ smoothDisable(); return; }
+  slowReset();
+  if (!video.paused){ slowStartLoop(); slowScheduleFrame(); }
+}
+function smoothDisable(){
+  slow.on = false;
+  slowStopLoop();
+  if (slow.vfc && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(slow.vfc);
+  slow.vfc = 0;
+  slowCv.style.display = 'none';
+  video.style.opacity = '1';
+}
 function setRate(rate){
+  D.rate = rate;
   video.playbackRate = rate;
   $('speedLabel').textContent = String(rate) + '×';
   document.querySelectorAll('.vb-pop.speedpop button')
     .forEach(b => b.classList.toggle('on', +b.dataset.rate === rate));
+  if (rate === 0.5) smoothEnable(); else smoothDisable();
 }
 document.querySelectorAll('.vb-pop.speedpop button').forEach(b => {
   b.onclick = () => { setRate(+b.dataset.rate); closeVbPops(); };
 });
+video.addEventListener('play', () => {
+  if (!slow.on) return;
+  slowLayout(); slowReset(); slowStartLoop(); slowScheduleFrame();
+});
+video.addEventListener('pause', () => {
+  slowStopLoop();
+  if (slow.on) slowDraw(1);
+});
+video.addEventListener('seeked', () => {
+  if (!slow.on) return;
+  slowReset();
+  if (!video.paused){ slowStartLoop(); slowScheduleFrame(); }
+});
+video.addEventListener('loadeddata', () => {
+  if (D.rate === 0.5) smoothEnable();
+});
+window.addEventListener('resize', () => { if (slow.on) slowLayout(); });
 
 video.ontimeupdate = () => {
   syncTimeBar();
@@ -873,7 +1014,9 @@ $('openBtn').onclick = async () => {
 
 function applyOpen(j){
   D.path = j.path; D.name = j.name; D.duration = j.video.duration;
+  D.fps = j.video.fps > 1 ? j.video.fps : 30;
   D.token = j.token; D.proxyToken = j.proxyToken || null;
+  smoothDisable();
   D.resumeTime = j.state.time || 0;
   D.manual = normPairs(j.state.manual);
   D.auto = j.state.auto || [];
@@ -902,8 +1045,12 @@ function applyOpen(j){
     D.span = (j.state.viewSpan > 0 ? j.state.viewSpan : j.video.duration);
     if (D.span >= j.video.duration) D.view0 = 0; else D.view0 = j.state.viewStart || 0;
     video.addEventListener('loadedmetadata', () => {
+      video.playbackRate = D.rate;
       video.currentTime = Math.min(j.state.time || 0, Math.max(0, j.video.duration - 0.1));
       fitCanvas();
+    }, {once: true});
+    video.addEventListener('loadeddata', () => {
+      if (D.rate === 0.5) smoothEnable();
     }, {once: true});
     syncTimeBar();
   } else {
@@ -1481,16 +1628,17 @@ function draw(){
   // 自动
   ctx.fillStyle = '#8b97a6';
   ctx.fillText('机标回合', 4, G.alg.y + G.alg.h / 2);
-  // 检测中还没成为正式片段的进行中回合：浅绿底 + 虚线边
+  // 检测中还没成为正式片段的进行中回合：浅绿底 + 虚线边（浅色在黑底上更醒目）
   const live = (D.det && D.det.running) ? D.det.live : null;
   if (live){
     const covered = D.auto.some(g => Math.min(g.end, live.end) - Math.max(g.start, live.start) > 0.15);
     if (!covered && live.end > live.start){
       const xa = Math.max(xOf(live.start), PADL), xb = Math.min(xOf(live.end), W - PADR);
       if (xb > xa){
-        ctx.fillStyle = 'rgba(46,204,113,.22)';
+        const [liveFill, liveStroke] = rallyColor('auto', SHORT_RALLY);
+        ctx.fillStyle = liveFill;
         ctx.fillRect(xa, G.alg.y, Math.max(1, xb - xa), G.alg.h);
-        ctx.strokeStyle = 'rgba(46,204,113,.75)'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = liveStroke; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
         ctx.strokeRect(xa + .5, G.alg.y + .5, Math.max(1, xb - xa - 1), G.alg.h - 1);
         ctx.setLineDash([]);
       }
@@ -1502,7 +1650,7 @@ function draw(){
     laneBar(g.start, g.end, G.alg, fill, stroke);
     const w = xOf(g.end) - xOf(g.start);
     if (w > 54){
-      ctx.fillStyle = dur >= SHORT_RALLY ? '#eafff4' : '#0d1a12';
+      ctx.fillStyle = dur >= SHORT_RALLY ? '#06291b' : '#e4fff1';
       ctx.font = '10.5px "Segoe UI",sans-serif';
       ctx.fillText(dur.toFixed(1) + 's', xOf(g.start) + 4, G.alg.y + G.alg.h / 2);
       ctx.fillStyle = '#8b97a6'; ctx.font = '11.5px "Segoe UI",sans-serif';

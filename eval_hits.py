@@ -145,6 +145,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--reseg', default=None, help='用 auto_hits 重切：2.2 / 3.0 / dp')
     ap.add_argument('--grid', action='store_true')
+    ap.add_argument('--grid2', action='store_true', help='DP 的 recall × tau 扫描')
+    ap.add_argument('--recall', type=float, default=0.51)
+    ap.add_argument('--tau', type=float, default=0.35)
     a = ap.parse_args()
     H, R, A, G = load()
     print('人工：%d 拍 / %d 回合；机标：%d 拍 / %d 段' % (len(H), len(R), len(A), len(G)))
@@ -163,10 +166,23 @@ def main():
                       % (g, len(segs), h, m, ms, f, f1))
         print('  最优 GAP=%.1f  F1=%.2f (命中 %d/合并 %d/漏 %d/误 %d)'
               % (best[1], best[0], best[2], best[3], best[4], best[5]))
+    if a.grid2:
+        print('\n--- DP(hazard) 扫描：recall × tau → 回合 F1 ---')
+        rows = []
+        for r in (0.45, 0.51, 0.60, 0.70, 0.80, 0.90):
+            for tau in (0.20, 0.30, 0.35, 0.40, 0.50, 0.60, 0.70):
+                segs = seg_from_hits(A, 'dp', recall=r, tau=tau)
+                h, m, ms, f = eval_rally(R, segs)
+                f1 = 2 * h / max(1, 2 * h + m + ms + f)
+                rows.append((f1, r, tau, len(segs), h, m, ms, f))
+        rows.sort(reverse=True)
+        for f1, r, tau, ns, h, m, ms, f in rows[:10]:
+            print('  F1=%.3f  recall=%.2f tau=%.2f  段=%d  命中 %d 合并 %d 漏 %d 误 %d'
+                  % (f1, r, tau, ns, h, m, ms, f))
     if a.reseg:
         if a.reseg == 'dp':
-            segs = seg_from_hits(A, 'dp')
-            name = 'DP(hazard) 重切'
+            segs = seg_from_hits(A, 'dp', recall=a.recall, tau=a.tau)
+            name = 'DP(hazard) r=%.2f τ=%.2f 重切' % (a.recall, a.tau)
         else:
             segs = seg_from_hits(A, 'thr', float(a.reseg))
             name = 'GAP=%s 重切' % a.reseg

@@ -28,6 +28,8 @@ import time
 import cv2
 import numpy as np
 
+import hit_gap
+
 FFMPEG = r'P:\tools\ffmpeg\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe'
 FPS = 10.0
 W, H = 640, 360
@@ -46,7 +48,10 @@ STRENGTH = 1.10      # 音频击球强度门槛（相对局部背景）
 NEAR_PEAK = 0.030    # 近场运动峰值（±0.5s）
 ALL_PEAK = 0.060     # 全场运动峰值（近场被裁掉时的补充）
 NEAR_MIN = 0.018     # 补充通道仍要求的近场活动
-GAP = 4.6            # 击球间隔超过此值断链
+# 断链间隔不再拍脑袋：由 hit_gap 的 hazard 曲线推出（r=0.51 时 ≈4.3s，
+# 音频召回提到 0.95 后自动收紧到 ≈2.3s，见 hit_gap.cut_point）
+GAP = hit_gap.cut_point()
+DOUBLE_SPAN = hit_gap.T_DOUBLE   # <0.45s 的两拍视为同一拍（双击/混响）
 EDGE_SPAN = 1.6      # 链首尾吸收弱击球的时间范围
 EDGE_PEAK = 0.010    # 边缘弱击球的近场峰值下限
 PRE, POST = 0.25, 0.90
@@ -103,6 +108,7 @@ class DetectJob(threading.Thread):
         self._rise_arr = {}
         self._rise_n = {}
         self.segments = []
+        self.gap = GAP           # 断链间隔（可由 hazard 的召回参数热更新）
         self.display_motion = []
         self.display_hits = []
         self._hit_shown = 0
@@ -342,6 +348,11 @@ class DetectJob(threading.Thread):
             npk, apk = self._mpeak(t)
             if npk >= NEAR_PEAK or (apk >= ALL_PEAK and npk >= NEAR_MIN):
                 core.append((t, s))
+        # 0.45s 内不该有第二拍（人标最短间隔 0.54s）：留强的那一个
+        if len(core) > 1:
+            tt, ss = hit_gap.suppress_double([c[0] for c in core],
+                                             [c[1] for c in core], DOUBLE_SPAN)
+            core = list(zip(tt, ss))
         return core
 
     def _segment(self, hits, end_bound, final=False):
@@ -349,7 +360,7 @@ class DetectJob(threading.Thread):
         self._valid = core
         chains, cur = [], []
         for h in core:
-            if cur and h[0] - cur[-1][0] > GAP:
+            if cur and h[0] - cur[-1][0] > self.gap:
                 chains.append(cur)
                 cur = []
             cur.append(h)
@@ -442,7 +453,7 @@ class DetectJob(threading.Thread):
         if not v:
             return None
         i = len(v) - 1
-        while i > 0 and v[i][0] - v[i - 1][0] <= GAP:
+        while i > 0 and v[i][0] - v[i - 1][0] <= self.gap:
             i -= 1
         a = v[i][0] - PRE
         a = max(a, v[i][0] - MAX_PULL, self.pass_start)
