@@ -25,22 +25,24 @@
     r=0.80（音频修好后）P(2.2)=0.07  P(3.0)=0.28  P=0.5 在 3.6s
     r=0.95（目标）   P(2.2)=0.20  P(3.0)=0.74  P=0.5 在 2.7s
 
-**同一个公式，召回越高，自动切得越紧**——不需要为每个版本手调 GAP。
+**同一个公式，检测率越高，自动切得越紧**——不需要为每个版本手调 GAP。
 另外，回合误合并（两个回合被连成一段）比误切贵得多（合并 = 两个回合全丢），
 所以实际决策阈值 τ 取 0.5 以下：cut_point() 给出等价断点。
 
 用法
 ----
     import hit_gap
-    segs = hit_gap.decode(times, scores=None, recall=0.51, tau=0.35)
-    p    = hit_gap.break_prob(dt, recall=0.51)
+    segs = hit_gap.decode(times, scores=None, detect_rate=0.51, tau=0.35)
+    p    = hit_gap.break_prob(dt, detect_rate=0.51)
     hit_gap.suppress_double(times, scores)      # <0.45s 双击抑制
-    print(hit_gap.cut_point(recall=0.51, tau=0.35))
+    print(hit_gap.cut_point(detect_rate=0.51, tau=0.35))
 """
 import numpy as np
 
 # ---- 间隔参数（秒）----
-T_DOUBLE = 0.45   # 比这更近的两拍视为同一拍（双击/混响）
+T_DOUBLE = 0.30   # 比这更近的两拍视为同一拍（双击/混响）。注意这是「声音时间轴」：
+                  # 人标按键比声音晚 ~0.25s，人标最小间隔 0.54s 对应声音轴 ~0.29s；
+                  # 实测相邻真拍声音间隔 p10=0.49s、p5=0.20s → 旧值 0.45 会吃掉真拍
 T_FAST = 0.60     # 期望窗口下沿
 T_MODE = 0.90     # 期望窗口峰值
 T_SLOW = 1.50     # 期望窗口上沿
@@ -50,8 +52,8 @@ T_BREAK_CLEAN = 2.20   # 人标（完整序列）上 P(break) 越过 0.5 的位�
 ALPHA, THETA = 11.7, 0.084     # 单步间隔 Gamma
 BE_MED, BE_SIG = 7.64, 0.75    # 回合间间隔 对数正态
 PI_BREAK = 0.15                # 先验：机标间隔里有多少是回合间的
-RECALL = 0.51                  # 当前击球召回（_task_gap / eval_hits 实测）
-TAU = 0.25                     # 决策阈值，标定方式：让 r=0.51 时断点 = 4.3s（实测最优）
+DETECT_RATE = 0.70                  # 当前击球检测率（v9 联合候选实测 70.3% @±0.35s）
+TAU = 0.28                     # 决策阈值，标定方式：让 r=0.70 时断点 = 3.4s（实测最优）
 KMAX = 10
 
 _PMIN, _PMAX = 1e-4, 1 - 1e-4
@@ -67,9 +69,9 @@ def _gamma_pdf(x, k, th):
     return out
 
 
-def f_same(x, recall=None):
+def f_same(x, detect_rate=None):
     """机器观察到的「同一回合内」间隔密度（含漏检膨胀）"""
-    r = RECALL if recall is None else float(recall)
+    r = DETECT_RATE if detect_rate is None else float(detect_rate)
     r = min(max(r, 0.15), 0.995)
     x = np.asarray(x, float)
     f = np.zeros_like(x)
@@ -90,9 +92,9 @@ def f_break(x):
     return out
 
 
-def break_prob(dt, recall=None, pi=None):
+def break_prob(dt, detect_rate=None, pi=None):
     """间隔 dt 秒、中间夹着回合边界的概率（对 dt 单调不减）"""
-    r = RECALL if recall is None else recall
+    r = DETECT_RATE if detect_rate is None else detect_rate
     pi = PI_BREAK if pi is None else pi
     d = np.atleast_1d(np.asarray(dt, float))
     fi, fb = f_same(d, r), f_break(d)
@@ -102,15 +104,15 @@ def break_prob(dt, recall=None, pi=None):
     return float(p[0]) if np.ndim(dt) == 0 else p
 
 
-def same_prob(dt, recall=None):
-    return 1 - np.atleast_1d(break_prob(dt, recall))
+def same_prob(dt, detect_rate=None):
+    return 1 - np.atleast_1d(break_prob(dt, detect_rate))
 
 
-def cut_point(recall=None, tau=None, lo=0.4, hi=20.0):
+def cut_point(detect_rate=None, tau=None, lo=0.4, hi=20.0):
     """等价断点：P(break|Δ) 第一次超过 τ 的 Δ"""
     tau = TAU if tau is None else tau
     xs = np.arange(lo, hi, 0.01)
-    p = break_prob(xs, recall)
+    p = break_prob(xs, detect_rate)
     k = np.flatnonzero(p >= tau)
     return float(xs[k[0]]) if len(k) else float(hi)
 
@@ -132,9 +134,9 @@ def suppress_double(times, scores=None, span=None):
     return keep_t, keep_s
 
 
-def split_chains(times, gap=None, recall=None, tau=None):
+def split_chains(times, gap=None, detect_rate=None, tau=None):
     """阈值式断链（替代 v7 的固定 GAP）"""
-    gap = cut_point(recall, tau) if gap is None else gap
+    gap = cut_point(detect_rate, tau) if gap is None else gap
     chains, cur = [], []
     for t in times:
         if cur and t - cur[-1] > gap:
@@ -146,7 +148,7 @@ def split_chains(times, gap=None, recall=None, tau=None):
     return chains
 
 
-def decode(times, scores=None, min_hits=2, recall=None, tau=None,
+def decode(times, scores=None, min_hits=2, detect_rate=None, tau=None,
            filled=None, filled_factor=0.35):
     """DP 最大似然切分：把击球序列切成若干回合。
 
@@ -166,7 +168,7 @@ def decode(times, scores=None, min_hits=2, recall=None, tau=None,
         return []
     tau = TAU if tau is None else float(np.clip(tau, 1e-3, 1 - 1e-3))
     dt = np.diff(t)
-    p = np.clip(break_prob(dt, recall), _PMIN, _PMAX)
+    p = np.clip(break_prob(dt, detect_rate), _PMIN, _PMAX)
     if filled is not None:
         f = np.asarray(filled, bool)
         if len(f) == len(dt) and f.any():
@@ -213,7 +215,7 @@ def gap_report(segs, times):
 
 
 if __name__ == '__main__':
-    print('Δ → P(回合边界)，不同召回率下的等价断点（τ=0.35 / 0.5）')
+    print('Δ → P(回合边界)，不同检测率下的等价断点（τ=0.35 / 0.5）')
     for r in (0.51, 0.65, 0.80, 0.90, 0.95):
         print('  r=%.2f   τ=.35 断点 %.2fs   τ=.50 断点 %.2fs   P(2.2)=%.2f  P(3.0)=%.2f'
               % (r, cut_point(r, .35), cut_point(r, .50), break_prob(2.2, r), break_prob(3.0, r)))
