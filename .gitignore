@@ -33,7 +33,7 @@ __pycache__/
 
 # 时间轴信号轨道缓存（按视频哈希，检测时自动重建）
 sig/signal_*.json
-sig/*.wav
+sig/**/*.wav
 # 隔离测试用的状态副本
 app_state.test.json
 app_state.json.tmp
