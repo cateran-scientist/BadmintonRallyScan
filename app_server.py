@@ -14,6 +14,7 @@ import base64
 import ctypes
 import glob
 import json
+import math
 import mimetypes
 import os
 import re
@@ -22,6 +23,7 @@ import socket
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import webbrowser
 from collections import deque
@@ -29,20 +31,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 
 import numpy as np
+import cv2
+
+import gapfill
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(ROOT, 'app_state.json')
 STATE_BACKUP_DIR = os.path.join(ROOT, 'state_backups')
 CACHE_DIR = os.path.join(ROOT, 'cache')
 LABEL_DIR = os.path.join(ROOT, 'manual_labels')
+SIGNAL_DIR = os.path.join(ROOT, 'sig')      # 信号轨道（击球声强度 / 画面运动量）缓存
 FFMPEG = r'P:\tools\ffmpeg\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe'
 FFPROBE = r'P:\tools\ffmpeg\ffmpeg-9.1-essentials_build\bin\ffprobe.exe'
+POSE_MODEL_PATH = os.path.join(ROOT, 'models', 'yolov8n-pose.onnx')
+_POSE_MODEL = None
+_POSE_IN = 'images'
+_PERSON_LOCK = threading.RLock()    # 模型加载 + 推理串行化
+_LAST_CAP = {'img': None, 't': -1.0}
+_CAP_LOCK = threading.Lock()
+YOLO_SIZE = 640
+YOLO_THREADS = 6
+PERSON_CONF = 0.12
 HOST = '0.0.0.0'            # 绑所有网卡，局域网设备才能访问
 LOOPBACK = '127.0.0.1'      # 健康检查 / 本机浏览器走环回
 PORT_DEFAULT = 8766
 
 # ---------------- 检测参数（与 v4 离线算法一致） ----------------
-FPS = 10.0
+FPS = 30.0
 W, H = 640, 360
 LAG = 0.3
 THR = 20
@@ -58,16 +73,486 @@ MIN_SPAN = 2.0
 SEG_MOTION = 0.040
 PRE, POST = 0.4, 1.0
 
+
+def _mk_session(path):
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = YOLO_THREADS
+    so.inter_op_num_threads = 1
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(path, so, providers=['CPUExecutionProvider'])
+
+
+def _get_models():
+    """懒加载：YOLOv8n-pose（人形 + 17 关键点）。"""
+    global _POSE_MODEL, _POSE_IN
+    if _POSE_MODEL is None:
+        with _PERSON_LOCK:
+            if _POSE_MODEL is None:
+                _POSE_MODEL = _mk_session(POSE_MODEL_PATH)
+                _POSE_IN = _POSE_MODEL.get_inputs()[0].name
+    return _POSE_MODEL
+
+
+def _frame_at(path, t):
+    """抽取指定时刻的一帧，返回 BGR 图像。"""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(suffix='.jpg', dir=CACHE_DIR)
+    os.close(fd)
+    try:
+        subprocess.run([FFMPEG, '-y', '-v', 'error', '-ss', '%.3f' % max(0.0, float(t)),
+                        '-i', path, '-frames:v', '1', '-q:v', '2', tmp],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        return cv2.imread(tmp)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _letterbox_blob(img):
+    """等比缩放到 640×640 并留边，返回 blob 与还原参数。"""
+    h, w = img.shape[:2]
+    size = YOLO_SIZE
+    r = min(size / float(w), size / float(h))
+    nw, nh = int(round(w * r)), int(round(h * r))
+    canvas = np.full((size, size, 3), 114, np.uint8)
+    dx, dy = (size - nw) // 2, (size - nh) // 2
+    canvas[dy:dy + nh, dx:dx + nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    blob = cv2.dnn.blobFromImage(canvas, 1 / 255.0, (size, size), swapRB=True)
+    return np.ascontiguousarray(blob), r, dx, dy
+
+
+def _pose_region(img, x0, y0, conf=PERSON_CONF):
+    """对图像区域跑姿态模型，返回 [(bbox, score)]，坐标换回整帧。"""
+    blob, r, dx, dy = _letterbox_blob(img)
+    out = _get_models().run(None, {_POSE_IN: blob})[0][0].T
+    res = []
+    for row in out:
+        s = float(row[4])
+        if s < conf:
+            continue
+        x, y, w, h = row[:4]
+        res.append(([(x - w / 2 - dx) / r + x0, (y - h / 2 - dy) / r + y0,
+                     (x + w / 2 - dx) / r + x0, (y + h / 2 - dy) / r + y0], s))
+    return res
+
+
+def _box_iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    if inter <= 0:
+        return 0.0, 0.0
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    mn = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return (inter / ua if ua > 0 else 0.0), (inter / mn if mn > 0 else 0.0)
+
+
+def _merge_people(items):
+    """同一人的多次检测（整帧/分块）融合：框取最大的那个，分数取最高。"""
+    n = len(items)
+    if n <= 1:
+        return items
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            iou, contain = _box_iou(items[i][0], items[j][0])
+            if iou > 0.3 or contain > 0.8:
+                parent[find(i)] = find(j)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    merged = []
+    for idxs in groups.values():
+        main = max(idxs, key=lambda i: (items[i][0][2] - items[i][0][0]) *
+                                       (items[i][0][3] - items[i][0][1]))
+        merged.append((list(items[main][0]), max(items[i][1] for i in idxs)))
+    return merged
+
+
+def _detect_people_img(img, prev, t, bands=True):
+    """YOLO 姿态检测人形；脚点取人形框底部中点，由前端判断是否在场内。
+
+    人形：整帧 + 远区上部条带（3 块）分别推理后融合，改善远区与重叠人员。
+    bands=False 时只跑整帧一次，供机标扫描逐帧使用（速度优先）。
+    """
+    if img is None:
+        return {'people': [], 't': float(t), 'error': 'frame'}
+    ih, iw = img.shape[:2]
+    with _PERSON_LOCK:
+        items = _pose_region(img, 0, 0)
+        if bands:
+            band = int(ih * 0.62)
+            for xi in range(3):
+                x0 = int(max(0, iw * (xi / 3.0 - 0.06)))
+                x1 = int(min(iw, iw * ((xi + 1) / 3.0 + 0.06)))
+                items += _pose_region(img[0:band, x0:x1], x0, 0)
+    people = []
+    for b, s in _merge_people(items):
+        x1, y1, x2, y2 = [float(v) for v in b]
+        if y2 < ih * 0.28:
+            continue
+        people.append({
+            'bbox': [x1 / iw, y1 / ih, x2 / iw, y2 / ih],
+            'foot': [(x1 + x2) / 2.0 / iw, y2 / ih],
+            'score': round(float(s), 3),
+        })
+    people.sort(key=lambda p: -p['score'])
+    return {'people': people[:16], 't': float(t), 'size': [iw, ih]}
+
+
+def detect_people(path, t):
+    img = _frame_at(path, t)
+    return _detect_people_img(img, None, t)
+
 STATE_LOCK = threading.RLock()
 SAVE_LOCK = threading.Lock()
 STATE = {}
+# 球场标定：每条线两端 + 类别。前端可拖动端点/线身，右键改类别。
+# 类别：left/right=左右边线，near/far=近端/远端底线，net=球网地面投影，
+#       service_near/service_far=发球线，unknown=未分类，ignore=忽略。
+COURT_TYPES = ('left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r')
+COURT_DEFAULT = {
+    'lines': [
+        {'p1': [0.108, 0.675], 'p2': [0.905, 0.765], 'type': 'net'},
+        {'p1': [0.108, 0.495], 'p2': [0.905, 0.585], 'type': 'net_band'},
+        {'p1': [0.108, 0.675], 'p2': [0.108, 0.495], 'type': 'post_l'},
+        {'p1': [0.905, 0.765], 'p2': [0.905, 0.585], 'type': 'post_r'},
+        {'p1': [0.550, 1.000], 'p2': [0.000, 0.600], 'type': 'left'},
+        {'p1': [1.000, 0.930], 'p2': [0.735, 0.470], 'type': 'right'},
+        {'p1': [0.550, 1.000], 'p2': [1.000, 0.930], 'type': 'near'},
+        {'p1': [0.000, 0.600], 'p2': [0.735, 0.470], 'type': 'far'},
+    ]
+}
+
+
+def _norm_pt(v):
+    if isinstance(v, (list, tuple)) and len(v) == 2:
+        try:
+            x, y = float(v[0]), float(v[1])
+        except (TypeError, ValueError):
+            return None
+        return [min(1.0, max(0.0, x)), min(1.0, max(0.0, y))]
+    return None
+
+
+def normalize_court(c):
+    lines = []
+    if isinstance(c, dict) and isinstance(c.get('lines'), list):
+        for ln in c['lines'][:40]:
+            if not isinstance(ln, dict):
+                continue
+            p1, p2 = _norm_pt(ln.get('p1')), _norm_pt(ln.get('p2'))
+            if not p1 or not p2:
+                continue
+            typ = ln.get('type')
+            if typ not in COURT_TYPES:
+                continue
+            lines.append({'p1': p1, 'p2': p2, 'type': typ})
+    elif isinstance(c, dict) and 'net_l' in c:
+        # 旧版 6 点标定 → 线
+        old = {k: _norm_pt(c.get(k)) for k in
+               ('net_l', 'net_r', 'left_near', 'left_far', 'right_near', 'right_far')}
+        conv = [
+            ('net', 'net_l', 'net_r'), ('left', 'left_near', 'left_far'),
+            ('right', 'right_near', 'right_far'), ('near', 'left_near', 'right_near'),
+            ('far', 'left_far', 'right_far')]
+        for typ, a, b in conv:
+            if old.get(a) and old.get(b):
+                lines.append({'p1': old[a], 'p2': old[b], 'type': typ})
+    # 去重并按固定顺序补齐 5 条线
+    uniq = {}
+    for l in lines:
+        if l['type'] not in uniq:
+            uniq[l['type']] = l
+    for d in COURT_DEFAULT['lines']:
+        if d['type'] not in uniq:
+            uniq[d['type']] = {'p1': list(d['p1']), 'p2': list(d['p2']), 'type': d['type']}
+    order = ('net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far')
+    lines = [uniq[t] for t in order if t in uniq]
+    out = {'lines': lines}
+    if isinstance(c, dict):
+        try:
+            npx = float(c.get('net_px'))
+            if npx > 0:
+                out['net_px'] = npx
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _court_line_feats(p1, p2, w, h):
+    x1, y1 = p1[0] * w, p1[1] * h
+    x2, y2 = p2[0] * w, p2[1] * h
+    ln = math.hypot(x2 - x1, y2 - y1)
+    ang = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
+    return ln, ang, ((x1 + x2) / 2, (y1 + y2) / 2)
+
+
+def _pt_line_dist(px, py, p1, p2, w, h):
+    x1, y1 = p1[0] * w, p1[1] * h
+    x2, y2 = p2[0] * w, p2[1] * h
+    dx, dy = x2 - x1, y2 - y1
+    if dx == 0 and dy == 0:
+        return math.hypot(px - x1, py - y1)
+    return abs(dy * px - dx * py + x2 * y1 - y2 * x1) / math.hypot(dx, dy)
+
+
+def _seg_intersect_norm(a1, a2, b1, b2):
+    """两条归一化线段所在直线的交点；平行返回 None。"""
+    ax, ay = a1; bx, by = a2; cx, cy = b1; dx, dy = b2
+    den = (ax - bx) * (cy - dy) - (ay - by) * (cx - dx)
+    if abs(den) < 1e-9:
+        return None
+    t = ((ax - cx) * (cy - dy) - (ay - cy) * (cx - dx)) / den
+    return [ax + t * (bx - ax), ay + t * (by - ay)]
+
+
+def _merge_collinear(segs, w, h):
+    """把同一条白线被 Hough 切碎的相邻段合并成长线。"""
+    out = []
+    for ln, ang, mid, p1, p2 in sorted(segs, key=lambda s: s[0], reverse=True):
+        dx = (p2[0] - p1[0]) * w
+        dy = (p2[1] - p1[1]) * h
+        L = math.hypot(dx, dy)
+        if L < 1:
+            continue
+        merged = False
+        for k in out:
+            ka, kp1, kp2 = k[1], k[3], k[4]
+            if min(abs(ang - ka), 180 - abs(ang - ka)) > 6:
+                continue
+            if (_pt_line_dist(p1[0] * w, p1[1] * h, kp1, kp2, w, h) > w * 0.012 or
+                    _pt_line_dist(p2[0] * w, p2[1] * h, kp1, kp2, w, h) > w * 0.012):
+                continue
+            kdx = (kp2[0] - kp1[0]) * w
+            kdy = (kp2[1] - kp1[1]) * h
+            kL = math.hypot(kdx, kdy)
+            if kL < 1:
+                continue
+            ku = (kdx / kL, kdy / kL)
+
+            def proj(p):
+                return (p[0] - kp1[0]) * w * ku[0] + (p[1] - kp1[1]) * h * ku[1]
+
+            a0, a1 = sorted([proj(kp1), proj(kp2)])
+            b0, b1 = sorted([proj(p1), proj(p2)])
+            if max(a0, b0) - min(a1, b1) > w * 0.08:
+                continue
+            lo, hi = min(a0, b0), max(a1, b1)
+            q1 = [kp1[0] + ku[0] * lo / w, kp1[1] + ku[1] * lo / h]
+            q2 = [kp1[0] + ku[0] * hi / w, kp1[1] + ku[1] * hi / h]
+            mln, mang, mmid = _court_line_feats(q1, q2, w, h)
+            k[0], k[1], k[2], k[3], k[4] = mln, mang, mmid, q1, q2
+            merged = True
+            break
+        if not merged:
+            out.append([ln, ang, mid, p1, p2])
+    return [tuple(x) for x in out]
+
+
+def detect_court_lines(path, t):
+    """抽当前帧，检测场内白色长线，并尽量自动分类。
+    返回 {'lines': [...], 'size': [w, h]}。"""
+    import cv2
+    fd, tmp = tempfile.mkstemp(suffix='.jpg')
+    os.close(fd)
+    try:
+        subprocess.run([FFMPEG, '-y', '-v', 'error', '-ss', '%.3f' % max(0.0, t),
+                        '-i', path, '-frames:v', '1', tmp],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=40)
+        img = cv2.imread(tmp)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    if img is None:
+        return {'lines': [], 'error': '抽帧失败'}
+    h, w = img.shape[:2]
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    white = cv2.inRange(hsv, (0, 0, 118), (180, 75, 255))
+    white = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    edges = cv2.Canny(white, 50, 150)
+    edges[:int(h * 0.36)] = 0            # 只看场内，避开墙面/灯
+    raw = cv2.HoughLinesP(edges, 1, np.pi / 180, threshold=38,
+                          minLineLength=int(w * 0.10), maxLineGap=int(w * 0.04))
+    segs = []
+    if raw is not None:
+        for x1, y1, x2, y2 in np.asarray(raw).reshape(-1, 4):
+            p1 = [x1 / w, y1 / h]
+            p2 = [x2 / w, y2 / h]
+            ln, ang, mid = _court_line_feats(p1, p2, w, h)
+            segs.append((ln, ang, mid, p1, p2))
+    kept = _merge_collinear(segs[:60], w, h)
+    kept.sort(reverse=True)
+    kept = kept[:16]
+
+    # 黄色网柱底部 → 球网地面投影；找不到就用内置初值，避免网线乱飞
+    net = {'p1': [0.108, 0.675], 'p2': [0.905, 0.765]}
+    ymask = cv2.inRange(hsv, (12, 85, 85), (42, 255, 255))
+    ymask = cv2.morphologyEx(ymask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, lab, stats, cents = cv2.connectedComponentsWithStats(ymask, 8)
+    posts = []
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        base = y + bh
+        if (bh >= h * 0.09 and bw <= w * 0.06 and area >= 150 and
+                h * 0.50 < base < h * 0.86):
+            posts.append((x + bw / 2, base, area, bh))
+    lefts = [p for p in posts if p[0] < w * 0.30]
+    rights = [p for p in posts if w * 0.78 < p[0] < w * 0.96]
+    net_px = None
+    net_lines = [{'p1': list(d['p1']), 'p2': list(d['p2']), 'type': d['type']}
+                 for d in COURT_DEFAULT['lines']
+                 if d['type'] in ('net', 'net_band', 'post_l', 'post_r')]
+    if lefts and rights:
+        lp = max(lefts, key=lambda p: p[2])
+        rp = max(rights, key=lambda p: p[2])
+        net_px = (lp[3] + rp[3]) / 2.0
+        lb = [lp[0] / w, lp[1] / h]
+        lt = [lp[0] / w, (lp[1] - lp[3]) / h]
+        rb = [rp[0] / w, rp[1] / h]
+        rt = [rp[0] / w, (rp[1] - rp[3]) / h]
+        net_lines = [
+            {'p1': lb, 'p2': rb, 'type': 'net'},
+            {'p1': lt, 'p2': rt, 'type': 'net_band'},
+            {'p1': lb, 'p2': lt, 'type': 'post_l'},
+            {'p1': rb, 'p2': rt, 'type': 'post_r'},
+        ]
+
+    lines = [dict(l) for l in net_lines]
+    net = net_lines[0]
+    net_mid_y = (net['p1'][1] + net['p2'][1]) / 2
+
+    # 边线：与网线交点靠近左右网柱的斜线，取最长的一条
+    left_best = right_best = None
+    for ln, ang, mid, p1, p2 in kept:
+        if not (17 <= ang <= 85 or 95 <= ang <= 163):
+            continue
+        it = _seg_intersect_norm(p1, p2, net['p1'], net['p2'])
+        if not it:
+            continue
+        if -0.2 <= it[0] <= 0.35:
+            if not left_best or ln > left_best[0]:
+                left_best = (ln, p1, p2)
+        elif 0.65 <= it[0] <= 1.2:
+            if not right_best or ln > right_best[0]:
+                right_best = (ln, p1, p2)
+    if left_best:
+        lines.append({'p1': left_best[1], 'p2': left_best[2], 'type': 'left'})
+    if right_best:
+        lines.append({'p1': right_best[1], 'p2': right_best[2], 'type': 'right'})
+
+    # 底线：横向线里离网最远/最近的两条
+    far_best = near_best = None
+    for ln, ang, mid, p1, p2 in kept:
+        if not (ang < 17 or ang > 163):
+            continue
+        if _pt_line_dist(mid[0], mid[1], net['p1'], net['p2'], w, h) < w * 0.02:
+            continue
+        my = mid[1] / h
+        if my < net_mid_y - 0.03:
+            if not far_best or my < far_best[0]:
+                far_best = (my, p1, p2)
+        elif my > net_mid_y + 0.03:
+            if not near_best or my > near_best[0]:
+                near_best = (my, p1, p2)
+    if far_best:
+        lines.append({'p1': far_best[1], 'p2': far_best[2], 'type': 'far'})
+    if near_best:
+        lines.append({'p1': near_best[1], 'p2': near_best[2], 'type': 'near'})
+
+    # 没检测到的类别用内置初值兜底，保证 5 条线齐全；右键改类别时会替换掉
+    for typ, present in (('left', left_best), ('right', right_best),
+                         ('near', near_best), ('far', far_best)):
+        if present:
+            continue
+        for d in COURT_DEFAULT['lines']:
+            if d['type'] == typ:
+                lines.append({'p1': list(d['p1']), 'p2': list(d['p2']), 'type': typ})
+                break
+
+    # 5 条场地线 + 3 条网面线（网带/左右立柱），不输出未分类
+    uniq = {}
+    for l in lines:
+        typ = l.get('type')
+        if typ not in COURT_TYPES:
+            continue
+        if typ not in uniq:
+            uniq[typ] = l
+    order = ('net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far')
+    return {'lines': [uniq[t] for t in order if t in uniq],
+            'size': [w, h], 'net_px': net_px}
+
 TOKENS = {}          # token -> path
 CURRENT = {'path': None}
 JOB = None
-PROXY = {'running': False, 'progress': 0.0, 'path': None, 'error': None, 'token': None}
+JOB_GEN = 0            # 每起一个新检测作业 +1；前端靠它发现「作业被换过」
+PROXY = {'running': False, 'progress': 0.0, 'path': None, 'error': None, 'token': None,
+         'eta': 0, 'started': 0.0, 'dur': 0.0}
 CLIP_LOCK = threading.Lock()
 CLIP = {'running': False, 'progress': 0.0, 'path': None, 'error': None,
         'name': None, 'key': None, 'cached': False}
+# 导出片段时往前多带 1 秒：机标回合起点常比真实发球晚一点，
+# 只影响切片/导出，不改时间轴上的回合数据。
+LEAD_IN = 1.0
+# 0.25× 保音高慢放音频（ffmpeg atempo 生成，后台线程，不阻塞播放）
+SLOW_LOCK = threading.Lock()
+SLOW = {'running': False, 'key': None, 'error': None, 'started': 0.0}
+
+# ---------------- 缺口驱动的机标调度 ----------------
+# 需求（2026-11-29）：播放时不要「一改位置就整体重扫」，
+# 改成盯着「当前播放位置后面 0~30s」有没有机标数据缺口；
+# 有缺口就立刻切过去补，补完接着补下一个，一直补到整片没有缺口为止。
+#
+# 覆盖账本：st['coverage'] = [[a, b], ...] —— 哪些时间已经被完整扫过（有完整机标数据）。
+# 缺口    ：账本在 [0, 片长] 上的补集。
+PLAY = {'t': 0.0, 'playing': False, 'at': 0.0}   # 前端上报的播放头位置 / 播放状态
+SUP = {'manual': False, 'stopped': False}       # 用户手动点了「开始检测」→ 不受播放状态限制
+# 'stopped'：用户点过「终止」→ 缺口调度不要再自己起新作业。
+# 之前按了终止、只要视频还在播，调度器 0.5s 内就把作业重新起起来，
+# 用户看着像「终止按钮没用」。只有用户重新点「机标」或重新播放视频才解除。
+GAP_WINDOW = 30.0        # 播放头后面的观察窗（秒）
+# 扫描余量默认 0：缺口调度只决定「下一个扫哪一段」，不改变「怎么扫」，
+# 这样机标结果和旧路径逐拍一致（实测 ±0.35s 匹配 100%）。
+# 加余量（>0）反而会切掉卡在两段之间的回合（F1 0.66 → 0.62），别开。
+GAP_MARGIN = 0.0
+# 缺口落在扫描位置前沿这么多秒以内 → 算「马上就扫到」，不打断当前作业。
+# 太小会不停打断重启（白白浪费已扫的进度），太大则该补的地方拖着不补。
+GAP_SLACK = 5.0
+# 用户刚点过「机标」按钮后的这段时间里，缺口调度别插队。
+# 否则：用户点机标 → 服务端杀旧作业换新作业 → 监督线程恰好在这个空档里
+# 抢先起了一个**后台**作业 → 用户点的前台机标被降级，画面不再跟着走。
+USER_ACTION_GRACE = 3.0
+_LAST_USER_ACTION = {'t': 0.0}
+_DUR = {'path': None, 'dur': 0.0}
+SUP_WAKE = threading.Event()
+
+
+def glog(msg):
+    """缺口调度的决策日志（写到临时目录，出问题好回看）。
+
+    行首带进程号：同一台机器上可能同时有好几个服务实例在跑。
+    """
+    try:
+        import tempfile
+        p = os.path.join(tempfile.gettempdir(), 'tracknet_gap_debug.log')
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write('%d %.3f %s\n' % (os.getpid(), time.time(), msg))
+    except Exception:
+        pass
+
 
 
 def load_state():
@@ -113,21 +598,43 @@ def backup_state_file(force=False):
 def manual_drop_blocked(cur, new, force=False):
     """人标数量骤降通常意味着前端拿错状态或误操作。
 
-    允许逐条减少，但拒绝「从 >=8 条一次掉到不足 1/4」的写入；
-    确实要清空时显式传 force=true。
+    允许逐条减少，但拒绝「一次掉到不足一半」的写入；
+    确实要清空时显式传 force=true（或 force_keys=['manual']）。
+    原来是「不足 1/4」，2026-11-29 收紧到一半：实测旧页面（自己手里只有 34 拍）
+    一次就能把服务端 105 拍覆盖成 34 拍，四分之一的门槛拦不住这种「少一半多」。
     """
     if force:
         return False
     old_n, new_n = len(cur or []), len(new or [])
-    return old_n >= 8 and new_n <= max(2, old_n // 4)
+    return old_n >= 8 and new_n < max(2, old_n // 2)
 
 
 def hits_drop_blocked(cur, new, force=False):
-    """击球标记同样防止被旧页面整批覆盖。"""
+    """击球标记同样防止被旧页面整批覆盖（阈值同 manual_drop_blocked：不足一半就拦）。"""
     if force:
         return False
     old_n, new_n = len(cur or []), len(new or [])
-    return old_n >= 20 and new_n <= max(2, old_n // 4)
+    return old_n >= 20 and new_n < max(2, old_n // 2)
+
+
+def landings_drop_blocked(cur, new, force=False):
+    """球落标记同样防止被旧页面整批覆盖。"""
+    if force:
+        return False
+    old_n, new_n = len(cur or []), len(new or [])
+    return old_n >= 20 and new_n < max(2, old_n // 2)
+
+
+def audible_drop_blocked(cur, new, force=False):
+    """「人标可闻击球」同样防止被旧页面整批覆盖（阈值同上）。
+
+    注意：这套路易被旧页面整批清空——旧页面手里没有 hits_audible 这个字段，
+    它的 saveManual 不带这个 key，所以服务端不会误写（只写请求里有的 key）。
+    """
+    if force:
+        return False
+    old_n, new_n = len(cur or []), len(new or [])
+    return old_n >= 20 and new_n < max(2, old_n // 2)
 
 
 def save_state():
@@ -150,9 +657,483 @@ def key_of(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+# ---------------- 信号轨道缓存 ----------------
+# 机标检测时采集的两条原始曲线：击球声强度、画面运动量。
+# 检测是在浏览器里增量拿的，刷新一下就没了；这里按视频存一份，
+# 刷新页面后还能在时间轴上回看「当时到底听到了什么、看到什么」。
+def signal_track_file(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'signal_%s.json' % key)
+
+
+def load_signal_track(path):
+    if not path:
+        return {'hits': [], 'motion': [], 'saved': ''}
+    try:
+        with open(signal_track_file(path), encoding='utf-8') as f:
+            j = json.load(f)
+        return {'hits': j.get('hits') or [], 'motion': j.get('motion') or [],
+                'saved': j.get('saved', '')}
+    except Exception:
+        return {'hits': [], 'motion': [], 'saved': ''}
+
+
+def merge_signal_track(path, hits, motion, ranges, motion_ranges=None):
+    """把本次检测采到的信号并进缓存：只替换 ranges 覆盖到的时间段，其余保留。
+
+    ranges        = 声音击球已经分析过的区间（hits 用）
+    motion_ranges = 画面运动量已经解码过的区间（motion 用，默认同 ranges）
+    两者必须分开：画面比音频快，用画面范围去换 hits 会把「音频还没分析」
+    那段的旧击球点清空。
+    """
+    if not path:
+        return
+    try:
+        old = load_signal_track(path)
+        if motion_ranges is None:
+            motion_ranges = ranges
+
+        def covered(t, rr):
+            return any(a - 0.05 <= t <= b + 0.05 for a, b in rr)
+
+        oh = [h for h in old['hits'] if not covered(h[0], ranges)]
+        om = [m for m in old['motion'] if not covered(m[0], motion_ranges)]
+        nh = [[round(float(t), 2), round(float(s), 2)] for t, s in (hits or [])]
+        nm = [[round(float(t), 2), round(float(v), 4)] for t, v in (motion or [])]
+        allh = sorted(oh + nh, key=lambda x: x[0])
+        allm = sorted(om + nm, key=lambda x: x[0])
+        os.makedirs(SIGNAL_DIR, exist_ok=True)
+        data = {'path': os.path.abspath(path),
+                'saved': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'hits': allh, 'motion': allm}
+        f = signal_track_file(path)
+        tmp = f + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh)
+        os.replace(tmp, f)
+    except Exception:
+        pass
+
+
+# ---------------- 「击球画面」轨道（画面侧指标） ----------------
+# 内容：逐帧的「挥拍速度分数」和峰点，前端时间轴画成一条独立轨道。
+# 现在由机标扫描（rally_stream 的画面的光流）实时算出并写到这里，
+# 也可以仍用 scene_hit.py 离线生成；服务只负责读写文件。
+def vhit_file(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'vhit_%s.json' % key)
+
+
+# ---------------- 「场地活动」轨道（俯视光流） ----------------
+# 内容：活动分曲线 + 每帧最多 4 个人（group）的脚位置与位移箭头。
+# 由机标扫描（rally_stream 俯视平面的 Farneback）实时算出，服务只负责读写。
+def ground_file(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'ground_%s.json' % key)
+
+
+# ---------------- 时间轴「频谱图」轨道 ----------------
+# 整段音频的频谱图离线生成为 sig/spec_<key>.png（每 20 ms 一列，0–16 kHz），
+# 前端按当前视图从这张大图里裁一段画到轨道上。
+def spec_png(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'spec_%s.png' % key)
+
+
+def spec_meta(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'spec_%s.json' % key)
+
+
+# 频谱的原始列（dB 矩阵）。机标扫描按列实时累积，渲染 PNG 时用它把历史区间
+# 并回来 —— 只存 PNG 的话，补扫另一段就会把上一次扫出来的频谱抹掉。
+def spec_cols_file(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'spec_%s.npz' % key)
+
+
+SPEC_ROWS = 80
+SPEC_STEP = 0.02
+SPEC_FMAX = 16000.0
+SPEC_MEM = {}                       # key -> {列号: float32[80] dB}（行 0 = 16 kHz）
+SPEC_LOCK = threading.Lock()
+
+
+def _spec_cols(path):
+    k = key_of(path)
+    with SPEC_LOCK:
+        cols = SPEC_MEM.get(k)
+        if cols is not None:
+            return cols
+        cols = {}
+        f = spec_cols_file(path)
+        if os.path.isfile(f):
+            try:
+                with np.load(f) as z:
+                    for i, row in zip(z['idx'].tolist(), z['rows']):
+                        cols[int(i)] = np.asarray(row, np.float32)
+            except Exception:
+                cols = {}
+        SPEC_MEM[k] = cols
+        return cols
+
+
+def write_live_spec(path, cols, dur=0.0):
+    """把扫描新算出的频谱列并进缓存、重绘整张频谱 PNG，返回视频时长（0=没写）。
+
+    cols: {列号: float32[80]}，列号 = round(时间 / 0.02)，第 0 行 = 16 kHz。
+    未扫到的列保持纯黑，所以轨道上是「扫到哪显到哪」。
+    """
+    if not path or not cols:
+        return 0.0
+    if not dur or dur <= 0:
+        try:
+            dur = float(probe(path)['duration'] or 0)
+        except Exception:
+            return 0.0
+    if dur <= 0:
+        return 0.0
+    try:
+        import cv2
+    except Exception:
+        return 0.0
+    allc = _spec_cols(path)
+    with SPEC_LOCK:
+        for i, row in cols.items():
+            allc[int(i)] = np.asarray(row, np.float32)
+        items = list(allc.items())
+    width = max(1, int(round(dur / SPEC_STEP)))
+    M = np.full((SPEC_ROWS, width), -110.0, np.float32)
+    for i, row in items:
+        if 0 <= i < width and len(row) == SPEC_ROWS:
+            M[:, i] = row
+    mx = float(np.max(M))
+    if not np.isfinite(mx):
+        return dur
+    lo = mx - 70.0                    # 70 dB 动态范围，配色与离线频谱一致
+    u = np.clip((M - lo) / 70.0 * 255.0, 0, 255).astype(np.uint8)
+    rgb = cv2.applyColorMap(u, cv2.COLORMAP_INFERNO)
+    pf = spec_png(path)
+    tmp = pf + '.tmp.png'
+    try:
+        cv2.imwrite(tmp, rgb)
+        os.replace(tmp, pf)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return dur
+    # 原始列落盘：换作业 / 重启服务后还能把之前扫过的区间并回来
+    try:
+        arr_idx = np.fromiter(allc.keys(), np.int32, len(allc)) if allc else np.zeros(0, np.int32)
+        arr_rows = (np.stack([allc[int(i)] for i in arr_idx]) if len(arr_idx)
+                    else np.zeros((0, SPEC_ROWS), np.float32))
+        tmpz = spec_cols_file(path) + '.tmp.npz'
+        np.savez(tmpz, idx=arr_idx, rows=arr_rows.astype(np.float32))
+        os.replace(tmpz, spec_cols_file(path))
+    except Exception:
+        pass
+    try:
+        with open(spec_meta(path), 'w', encoding='utf-8') as f:
+            json.dump({'cols': width, 'dur': round(float(dur), 3),
+                       'fmax': int(SPEC_FMAX), 'step': SPEC_STEP,
+                       'png': os.path.basename(pf)}, f)
+    except Exception:
+        pass
+    return dur
+
+
+def _vhit_events_from_score(sc):
+    """从归一化后的击球画曲线重算「画面峰」（与扫描线程同口径）。
+
+    扫描线程是边解边定峰的，滚动窗口状态一旦丢失（换 pass / 重启 / 补扫），
+    就会出现「曲线完整、峰点只剩开头一小段」的落盘。这里用曲线本身确定性地
+    重算：阈值 = max(0.05, 最近 120 s 的 p90)，峰间最小 0.45 s。
+    """
+    n = len(sc)
+    if n < 20:
+        return [[round(float(sc[i][0]), 2), round(float(sc[i][1]), 3)]
+                for i in range(n)]
+    T = np.array([p[0] for p in sc], float)
+    S = np.array([p[1] for p in sc], float)
+    ev, pk = [], None
+    thr = 0.05
+    for i in range(n):
+        if i % 10 == 0:
+            j0 = np.searchsorted(T, T[i] - 120.0)
+            w = S[j0:i + 1]
+            if len(w) >= 20:
+                thr = max(0.05, float(np.percentile(w, 90)))
+        t, v = float(T[i]), float(S[i])
+        if v >= thr:
+            if pk is None:
+                pk = [t, v]
+            elif t - pk[0] < 0.45:
+                if v > pk[1]:
+                    pk = [t, v]
+            else:
+                ev.append([round(pk[0], 2), round(pk[1], 3)])
+                pk = [t, v]
+        elif pk is not None and t - pk[0] >= 0.45:
+            ev.append([round(pk[0], 2), round(pk[1], 3)])
+            pk = None
+    if pk is not None:
+        ev.append([round(pk[0], 2), round(pk[1], 3)])
+    return ev
+
+
+def merge_vhit_track(path, score, events, ranges):
+    """把扫描实时算出的击球画并入 sig/vhit_<key>.json（扫过的区间覆盖旧值）。
+
+    score: [(t, 0~1)]，events: [(t, 分数)]，ranges: 这次扫过的区间。
+    没扫到的区间保留上一次的结果，避免补扫一段就把别的段抹掉。
+    """
+    if not path:
+        return
+    try:
+        old = load_vhit(path)
+    except Exception:
+        old = {}
+    rs = [(float(a), float(b)) for a, b in (ranges or [])]
+
+    def covered(t):
+        return any(a - 1e-6 <= t <= b + 1e-6 for a, b in rs)
+
+    sc = [p for p in (old.get('score') or [])
+          if len(p) >= 2 and not covered(float(p[0]))]
+    ev = [e for e in (old.get('events') or [])
+          if len(e) >= 2 and not covered(float(e[0]))]
+    sc = sorted(sc + [[round(float(t), 3), round(float(v), 3)] for t, v in score],
+                key=lambda x: float(x[0]))
+    # 峰点不再依赖实时状态：只要曲线在，就按同一口径全量重算
+    ev = _vhit_events_from_score(sc)
+    j = {'schema': 1, 'path': os.path.abspath(path), 'fps': 10.0,
+         't0': sc[0][0] if sc else 0.0, 't1': sc[-1][0] if sc else 0.0,
+         'score': sc, 'events': ev,
+         'stats': {'n_events': len(ev), 'frames': len(sc), 'live': True},
+         'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
+    try:
+        os.makedirs(SIGNAL_DIR, exist_ok=True)
+        tmp = vhit_file(path) + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(j, f, ensure_ascii=False)
+        os.replace(tmp, vhit_file(path))
+    except Exception:
+        pass
+
+
+def load_vhit(path):
+    if not path:
+        return {'score': [], 'events': [], 'saved': '', 'stats': {}}
+    try:
+        with open(vhit_file(path), encoding='utf-8') as f:
+            j = json.load(f)
+        if int(j.get('schema') or 0) != 1:
+            return {'score': [], 'events': [], 'saved': '', 'stats': {}}
+        return {'score': j.get('score') or [], 'events': j.get('events') or [],
+                'saved': j.get('saved', ''), 'stats': j.get('stats') or {},
+                't0': j.get('t0'), 't1': j.get('t1')}
+    except Exception:
+        return {'score': [], 'events': [], 'saved': '', 'stats': {}}
+
+
+def merge_ground_track(path, score, groups, sdiff, people, ranges):
+    """把扫描实时算出的「地面活动」并入 sig/ground_<key>.json。
+
+    score: [(t, 0~1)] 位移算法总分；
+    groups: [(t, [[x0, y0, x1, y1, cx, cy, dx, dy, 分, 面积], ...])]；
+    sdiff: [(t, 0~1)] 俯视灰度差分（帧差算法 / 发球检测用）；
+    people: [(t, [[x1, y1, x2, y2, 概率], ...])] 人形检测框（归一化）；
+    ranges 是这次扫过的区间，区间外旧数据保留。
+    """
+    if not path:
+        return
+    try:
+        old = load_ground(path)
+    except Exception:
+        old = {}
+    rs = [(float(a), float(b)) for a, b in (ranges or [])]
+
+    def covered(t):
+        return any(a - 1e-6 <= t <= b + 1e-6 for a, b in rs)
+
+    def rg(g):
+        out = []
+        for item in (g or []):
+            if item and isinstance(item[0], list):
+                # item 是一个 group：[轮廓, cx, cy, dx, dy, 分, 面积]
+                contour = [[int(x), int(y)] for x, y in item[0]]
+                out.append([contour] + [round(float(v), 3) for v in item[1:]])
+            else:
+                out.append([round(float(v), 3) for v in item])
+        return out
+
+    # 这一遍完全没算出位移/帧差（通常是扫描时还没有球场标定，_gH 为 None），
+    # 说明算法根本没跑，而不是「跑出来是空的」。此时保留区间内的旧数据，
+    # 否则一次没标定好的扫描会把之前算好的轨道清空。
+    no_ground = not groups and not sdiff
+    sc = [p for p in (old.get('score') or [])
+          if len(p) >= 2 and not covered(float(p[0]))]
+    if no_ground:
+        gp = list(old.get('groups') or [])
+        sg = list(old.get('sdiff') or [])
+    else:
+        gp = [g for g in (old.get('groups') or [])
+              if len(g) >= 2 and not covered(float(g[0]))]
+        sg = [p for p in (old.get('sdiff') or [])
+              if len(p) >= 2 and not covered(float(p[0]))]
+    pp = [p for p in (old.get('people') or [])
+          if len(p) >= 2 and not covered(float(p[0]))]
+    sc = sorted(sc + [[round(float(t), 3), round(float(v), 4)] for t, v in score],
+                key=lambda x: float(x[0]))
+    gp = sorted(gp + [[round(float(t), 3), rg(g)] for t, g in groups],
+                key=lambda x: float(x[0]))
+    sg = sorted(sg + [[round(float(t), 3), round(float(v), 4)] for t, v in sdiff],
+                key=lambda x: float(x[0]))
+    pp = sorted(pp + [[round(float(t), 3), [[round(float(v), 4) for v in b]
+                                            for b in (boxes or [])]]
+                      for t, boxes in people],
+                key=lambda x: float(x[0]))
+    j = {'schema': 1, 'path': os.path.abspath(path), 'fps': 10.0,
+         't0': sc[0][0] if sc else 0.0, 't1': sc[-1][0] if sc else 0.0,
+         'score': sc, 'groups': gp, 'sdiff': sg, 'people': pp,
+         'stats': {'frames': len(sc), 'group_frames': len(gp),
+                   'people_frames': len(pp), 'live': True},
+         'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
+    try:
+        os.makedirs(SIGNAL_DIR, exist_ok=True)
+        tmp = ground_file(path) + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(j, f, ensure_ascii=False)
+        os.replace(tmp, ground_file(path))
+    except Exception:
+        pass
+
+
+def load_ground(path):
+    if not path:
+        return {'score': [], 'groups': [], 'sdiff': [], 'people': [],
+                'saved': '', 'stats': {}}
+    try:
+        with open(ground_file(path), encoding='utf-8') as f:
+            j = json.load(f)
+        if int(j.get('schema') or 0) != 1:
+            return {'score': [], 'groups': [], 'sdiff': [], 'people': [],
+                    'saved': '', 'stats': {}}
+        return {'score': j.get('score') or [], 'groups': j.get('groups') or [],
+                'sdiff': j.get('sdiff') or [], 'people': j.get('people') or [],
+                'saved': j.get('saved', ''), 'stats': j.get('stats') or {},
+                't0': j.get('t0'), 't1': j.get('t1')}
+    except Exception:
+        return {'score': [], 'groups': [], 'sdiff': [], 'people': [],
+                'saved': '', 'stats': {}}
+
+
+# ---------------- 0.25× 保音高慢放音频 ----------------
+# 浏览器在 0.25× 用自带时间伸缩会吞样本（断续），关掉又降调。
+# 用 ffmpeg rubberband 生成一份「慢放但音高不变」的音频，前端静音视频、
+# 用 <audio> 按位置同步播放；生成放在后台线程，不阻塞当前播放。
+# 前端下拉框可切换 rubberband 的音色参数，用于 A/B 试听。
+SLOW_VARIANTS = {
+    'crisp':  '',                                     # 默认：瞬态最清晰
+    'mixed':  ':transients=mixed',                    # 瞬态/平稳折中
+    'smooth': ':transients=smooth:smoothing=on',      # 更平滑、瑕疵更少
+    'long':   ':window=long',                         # 频率分辨率更高
+}
+
+
+def slow_variant_key(variant):
+    v = (variant or 'crisp').strip().lower()
+    return v if v in SLOW_VARIANTS else 'crisp'
+
+
+def slow_audio_file(path, rate=0.25, variant='crisp'):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    v = slow_variant_key(variant)
+    return os.path.join(CACHE_DIR, 'slow_%s_%s_rb_%s.m4a' % (
+        key, str(rate).replace('.', '_'), v))
+
+
+def slow_audio_ready(path, rate=0.25, variant='crisp'):
+    return bool(path) and os.path.isfile(slow_audio_file(path, rate, variant))
+
+
+def start_slow_audio(path, rate=0.25, variant='crisp'):
+    """后台生成慢放保音高音频；已存在或同一份正在生成则直接返回。"""
+    v = slow_variant_key(variant)
+    if not path or slow_audio_ready(path, rate, v):
+        return
+    out = slow_audio_file(path, rate, v)
+    with SLOW_LOCK:
+        if SLOW['running'] and SLOW['key'] == out:
+            return
+        SLOW.update(running=True, key=out, error=None, started=time.time())
+
+    def work():
+        tmp = out + '.part.m4a'
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            # rubberband 的保音高时间伸缩质量明显好于 atempo（尤其 4× 慢放）
+            filt = 'rubberband=tempo=%g%s' % (float(rate), SLOW_VARIANTS[v])
+            cmd = [FFMPEG, '-y', '-v', 'error', '-i', path, '-vn',
+                   '-filter:a', filt,
+                   '-c:a', 'aac', '-b:a', '160k',
+                   '-movflags', '+faststart', tmp]
+            p = subprocess.run(cmd, capture_output=True)
+            if p.returncode == 0 and os.path.isfile(tmp):
+                os.replace(tmp, out)
+            else:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                with SLOW_LOCK:
+                    if SLOW.get('key') == out:
+                        SLOW['error'] = ((p.stderr or b'').decode('utf-8', 'ignore')[:300]
+                                         or 'ffmpeg 失败')
+        except Exception as e:
+            with SLOW_LOCK:
+                if SLOW.get('key') == out:
+                    SLOW['error'] = str(e)
+        finally:
+            with SLOW_LOCK:
+                # 用户可能已切到别的音色（新文件已在生成）：只清属于自己那份的状态
+                if SLOW.get('key') == out:
+                    SLOW['running'] = False
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def clear_cache_file(f):
+    """把缓存文件挪成 .bak-<时间戳>（不真删，可恢复），返回备份路径。
+
+    「机标」的清除要连「机标击球（画面）」一起清，但那份缓存是 scene_hit.py
+    离线分析出来的，重算要几分钟 —— 挪走比删掉安全，万一还要用再挪回来。
+    """
+    if not f or not os.path.isfile(f):
+        return ''
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    bak = '%s.bak-%s' % (f, stamp)
+    i = 1
+    while os.path.exists(bak):
+        bak = '%s.bak-%s-%d' % (f, stamp, i)
+        i += 1
+    try:
+        os.replace(f, bak)
+        return bak
+    except Exception:
+        return ''
+
+
 def blank_state(path):
     return dict(path=path, time=0.0, viewStart=0.0, viewSpan=0.0,
-                manual=[], auto=[], detectedUntil=0.0, hits=[], neg_hits=[], auto_hits=[], updated='')
+                manual=[], auto=[], auto_final=[], detectedUntil=0.0, hits=[], neg_hits=[], auto_hits=[],
+                landings=[], hits_audible=[], man_events=[], coverage=[], auto_lands=[],
+                shoe_cont=[], shoe_burst=[], footstep=[],
+                auto_shoe_cont=[], auto_shoe_burst=[], auto_footstep=[],
+                vhit_manual=[],
+                coverage_motion=[], coverage_seg=[], updated='')
 
 
 def get_state(path):
@@ -161,13 +1142,51 @@ def get_state(path):
         if k not in STATE:
             STATE[k] = blank_state(os.path.abspath(path))
         st = STATE[k]
-        # 兼容旧的状态文件（没有 hits / neg_hits / auto_hits 字段）
+        # 兼容旧的状态文件（没有 hits / neg_hits / auto_hits / landings 字段）
         for f, d in (('manual', []), ('auto', []), ('hits', []), ('neg_hits', []), ('auto_hits', []),
+                     ('landings', []), ('hits_audible', []), ('man_events', []),
+                     ('coverage', []), ('auto_lands', []),
+                     ('shoe_cont', []), ('shoe_burst', []), ('footstep', []),
+                     ('auto_shoe_cont', []), ('auto_shoe_burst', []), ('auto_footstep', []),
+                     ('vhit_manual', []),
+                     ('coverage_motion', []), ('coverage_seg', []),
                      ('time', 0.0), ('viewStart', 0.0), ('viewSpan', 0.0),
                      ('detectedUntil', 0.0), ('updated', '')):
             if f not in st:
                 st[f] = d
+        # 旧状态只有一本 coverage —— 迁移时把它同时当成画面和回合的账本，
+        # 宁可多认一点，也不要让界面显示「什么都没扫过」。
+        if not st['coverage_motion'] and st['coverage']:
+            st['coverage_motion'] = [list(x) for x in st['coverage']]
+        if not st['coverage_seg'] and st['coverage']:
+            st['coverage_seg'] = [list(x) for x in st['coverage']]
         return st
+
+
+def ensure_auto_final(st, path):
+    """按「击球声链 + 发球画 + 死球画」重算最终机标回合（后端统一负责）。
+
+    rally_stream 每次发布时也会算；这里兜底老状态：数据没变就复用缓存，
+    变了才重算（整片约 0.1 s，只会在状态/地面数据更新后发生）。
+    """
+    try:
+        import rally_plan
+        with STATE_LOCK:
+            hits = list(st.get('auto_hits') or [])
+        g = load_ground(path)
+        sdiff = g.get('sdiff') or []
+        stamp = (rally_plan.PLAN_VERSION, len(hits), len(sdiff), g.get('saved') or '')
+        with STATE_LOCK:
+            if st.get('auto_final_stamp') == stamp:
+                return st.get('auto_final') or []
+        final = rally_plan.build(hits, sdiff)
+        with STATE_LOCK:
+            st['auto_final'] = final
+            st['auto_final_stamp'] = stamp
+        return final
+    except Exception:
+        with STATE_LOCK:
+            return st.get('auto_final') or []
 
 
 def bootstrap_annot(path):
@@ -198,9 +1217,27 @@ def bootstrap_annot(path):
     save_state()
 
 
+def hevc_codec_str(vcodec, profile, level, tag):
+    """给浏览器 canPlayType 用的 codec 串。
+
+    HEVC 必须带 profile/level 才准：光写 "hvc1" 浏览器一律回空字符串
+    （会误判成「放不了」）。profile_idc：Main=1、Main10=2；
+    compat 位 Main 是 0x06；level 直接用 ffprobe 的 level_idc（4.1 → 123）。
+    """
+    if str(vcodec or '').lower() != 'hevc':
+        return ''
+    prof = {'Main': 1, 'Main 10': 2, 'Main Still Picture': 3}.get(profile or 'Main', 1)
+    compat = 6 if prof == 1 else 0
+    try:
+        lv = int(level or 93)
+    except Exception:
+        lv = 93
+    return '%s.%d.%d.L%d.B0' % (tag or 'hvc1', prof, compat, lv)
+
+
 def probe(path):
     r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries',
-                        'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate',
+                        'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,profile,level,codec_tag_string',
                         '-of', 'json', path], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:300])
@@ -215,9 +1252,14 @@ def probe(path):
             fps = round(float(num) / float(den), 3)
     except Exception:
         pass
-    return dict(duration=round(dur, 3), vcodec=v.get('codec_name', ''),
+    vcodec = v.get('codec_name', '')
+    return dict(duration=round(dur, 3), vcodec=vcodec,
                 width=v.get('width', 0), height=v.get('height', 0), fps=fps,
-                has_audio=a is not None, acodec=(a or {}).get('codec_name', ''))
+                has_audio=a is not None, acodec=(a or {}).get('codec_name', ''),
+                profile=v.get('profile', ''), level=v.get('level', 0),
+                tag=v.get('codec_tag_string', ''),
+                codec_str=hevc_codec_str(vcodec, v.get('profile', ''),
+                                          v.get('level', 0), v.get('codec_tag_string', '')))
 
 
 def playable(info):
@@ -239,47 +1281,363 @@ sys.modules.setdefault('app_server', sys.modules[__name__])
 from rally_stream import DetectJob
 
 
+# ---------------- 缺口调度 ----------------
+def cur_duration(path):
+    """视频时长（ffprobe 结果缓存起来，别每次调度都跑一遍）。"""
+    k = key_of(path)
+    with STATE_LOCK:
+        if _DUR['path'] == k and _DUR['dur'] > 0:
+            return _DUR['dur']
+    try:
+        d = float(probe(path)['duration'])
+    except Exception:
+        d = 0.0
+    with STATE_LOCK:
+        _DUR['path'] = k
+        _DUR['dur'] = d
+    return d
+
+
+def gap_info(path=None):
+    """当前视频的缺口情况：还剩哪些缺口没机标数据、覆盖率多少。
+
+    用的是「有效覆盖」= 账本 + 正在扫的那部分，所以显示出来的缺口
+    不会把当前正在扫的一段算成缺口。
+    """
+    path = path or CURRENT.get('path')
+    if not path:
+        return dict(gaps=[], covered=0.0, duration=0.0)
+    dur = cur_duration(path)
+    st = get_state(path)
+    cov = effective_coverage(st, JOB)
+    gs = gapfill.gaps(cov, dur)
+    return dict(gaps=[[round(a, 2), round(b, 2)] for a, b in gs],
+                covered=round(gapfill.covered_ratio(cov, dur), 4),
+                duration=round(dur, 2))
+
+
+def det_brief():
+    """当前机标作业的简要状态。
+
+    前端刷新页面之后不知道服务端还有作业在跑，就不会显示「暂停/终止」按钮，
+    点「打开视频」还会被服务端 409 挡回来 → 用户被卡死，只能重启服务。
+    这个摘要让前端能把已经在跑的作业接管过来。
+    """
+    job = JOB
+    if not job:
+        return {'running': False, 'exists': False, 'path': ''}
+    alive = (not job._finished) or bool(getattr(job, 'retargeting', False))
+    try:
+        prog = min(1.0, max(0.0, job._done_seconds() / job.total))
+    except Exception:
+        prog = 0.0
+    try:
+        # 画面解码比音频快得多，用 video_t 当进度会早早跳到一个虚高的位置，
+        # 停下时用户以为扫了很远。这里报「音频真正分析到哪」。
+        pos = float(job._audio_pos())
+    except Exception:
+        pos = float(getattr(job, 'video_t', job.t0) or 0.0)
+    try:
+        pos_m = float(job._motion_pos())
+    except Exception:
+        pos_m = pos
+    try:
+        pos_s = float(job._seg_pos())
+    except Exception:
+        pos_s = pos
+    return {'running': alive, 'exists': True,
+            'paused': bool(getattr(job, 'pause', False)),
+            'path': os.path.abspath(getattr(job, 'path', '') or ''),
+            'start': job.t0, 'end': job.t1,
+            'processed': round(pos, 1),
+            'processed_motion': round(pos_m, 1),
+            'processed_seg': round(pos_s, 1),
+            'progress': round(prog, 4)}
+
+
+def kill_job(job, wait=True):
+    """停掉一个检测作业并等它收尾写回（最多 10 秒）。
+
+    retargeting 置位期间对外仍报 running，前端不会误判「检测结束」而停掉轮询。
+    返回 True = 确实退出了；False = 还没退出（此时不能再起新作业，
+    否则两个作业会同时往状态里写，把结果搅乱）。
+    """
+    if not job:
+        return True
+    job.retargeting = True
+    job.kill()
+    if not wait:
+        return False
+    for _ in range(200):
+        if job._finished:
+            return True
+        time.sleep(0.05)
+    return bool(getattr(job, '_finished', False))
+
+
+def start_gap_job(path, dur, target, playhead, foreground=False):
+    """按缺口起一个机标作业：从播放头那一侧开始扫这个缺口。
+
+    扫描段按 gapfill.split_for_playhead 切分（先扫播放头右边，再回头扫左边），
+    所以「刚打开视频就播放」时结果还是从播放头右边开始出。
+
+    foreground=False（默认）= 后台补扫，**绝对不能动用户的播放画面**。
+    """
+    global JOB, JOB_GEN
+    segs = gapfill.split_for_playhead(target, playhead, GAP_MARGIN, dur)
+    if not segs:
+        return None
+    job = DetectJob(path, segs[0][0], segs[-1][1], segments=segs, duration=dur)
+    job.foreground = bool(foreground)
+    JOB = job
+    JOB_GEN += 1
+    job.start()
+    return job
+
+
+def job_pending(job):
+    """作业还没扫到的区间：当前 pass 的剩余部分 + 后面所有 pass。"""
+    out = []
+    passes = list(getattr(job, 'passes', []) or [])
+    vi = int(getattr(job, 'vpass', 0) or 0)
+    for i in range(max(0, vi), len(passes)):
+        a, b = passes[i]
+        if i == vi:
+            # 当前这一遍还没扫的部分是 [扫描位置, 这一遍的末尾]
+            vt = float(getattr(job, 'video_t', a) or a)
+            if vt > a + 0.05:
+                a = vt
+        if b - a > 0.05:
+            out.append((a, b))
+    return out
+
+
+def job_covered(job):
+    """作业**声音击球**已经分析过的区间（跑完的遍 + 当前遍音频到哪）。
+
+    覆盖账本每 ~0.9s 才落一次账，光看账本会把「刚扫过、还没落账」的那一段
+    误当成缺口 —— 调度器会以为那儿还缺数据，于是把正在扫的作业又换掉，
+    变成「起了就杀、杀了又起」的死循环。所以判断缺口时要把在扫的部分算进去。
+    这里只算音频（画面会比它快很多，用画面会谎报）。
+    """
+    out = list(getattr(job, 'cov_hits', []) or [])
+    ps = float(getattr(job, 'pass_start', 0) or 0)
+    pe = float(getattr(job, 'pass_end', 0) or 0)
+    try:
+        pos = float(job._audio_pos())
+    except Exception:
+        pos = float(getattr(job, 'video_t', ps) or ps)
+    if pos > ps + 0.05:
+        out.append((ps, min(pe, pos)))
+    return out
+
+
+def effective_coverage(st, job=None):
+    """账本 + 正在扫的部分 = 真正「已经有机标数据」的范围。"""
+    cov = list(st.get('coverage') or [])
+    if job is not None and not getattr(job, '_finished', True):
+        cov = cov + job_covered(job)
+    return gapfill.merge(cov)
+
+
+def need_switch(job, win_hole):
+    """观察窗里缺的那一块，现在要不要打断当前作业去补它？
+
+    唯一「不用打断」的情况：那块缺口就在**扫描位置的前沿**
+    （作业本来就快扫到了）—— 打断只会白白重启一遍 ffmpeg，前功尽弃。
+
+    其余一律打断：
+    - 缺口在扫描位置**前面很远**（用户跳到了扫描进度的前头）→ 立刻切过去，
+      否则用户要等很久才看到自己那段有机标数据；
+    - 缺口在扫描位置**后面**（作业已经扫过去了那儿还是空的）→ 立刻切过去补。
+
+    ★ 这里只看「观察窗」，**不再**在观察窗已满足时改去补「整片最早的缺口」。
+      旧实现两个目标互相打架：窗口缺数据 → 切到窗口的缺口 → 窗口补上了 →
+      又切回整片最早的缺口 → 窗口又缺了 → 再切回去……
+      实测 3 小时长片上 1 分钟内换了 119 次作业，黄色扫描线在「播放头」
+      和「整片开头」之间来回跳。
+    """
+    if not win_hole:
+        return False
+    vt = float(getattr(job, 'video_t', 0) or 0)
+    a, b = win_hole
+    if a - vt <= GAP_SLACK and b > vt:
+        return False        # 缺口就在扫描前沿，马上就扫到，别打断
+    return True
+
+
+def supervise_once():
+    """缺口调度的一拍：盯住播放头后面 0~30s，按需起作业 / 换作业。
+
+    目标只有**一个**来源 —— 缺口列表。观察窗只负责给缺口排优先级，
+    不能变成第二个独立目标（那就会乒乓，见 need_switch 的说明）。
+    """
+    global JOB
+    path = CURRENT.get('path')
+    if not path:
+        return
+    if SUP.get('stopped'):
+        return          # 用户终止过了：别再自己起作业
+    if time.time() - _LAST_USER_ACTION.get('t', 0.0) < USER_ACTION_GRACE:
+        return          # 用户刚点过「机标」：让用户那一手先落地，监督线程别插队
+    dur = cur_duration(path)
+    if dur <= 1.0:
+        return
+    st = get_state(path)
+    job = JOB
+    playing = bool(PLAY.get('playing'))
+    p = float(PLAY.get('t') or 0.0)
+    # 真正「已经有机标数据」的范围 = 账本 + 正在扫的那部分
+    eff = effective_coverage(st, job)
+    gs = gapfill.gaps(eff, dur)
+    # 观察窗（播放头后面 0~30s）里缺的那一块，落在哪个缺口上
+    win_gap = None
+    win_hole = None
+    if playing and gs:
+        w0 = max(0.0, min(p, max(0.0, dur - 0.5)))
+        w1 = min(dur, p + GAP_WINDOW)
+        for g in gs:
+            h = gapfill.window_hole(g, w0, w1)
+            if h:
+                win_gap, win_hole = g, h
+                break
+
+    if job and not job._finished:
+        # 有作业在跑：只有当它不会去补观察窗里缺的那块时才打断它。
+        # 窗口一旦被补上就让它把当前缺口扫完，绝不回头抢别的缺口。
+        sw = need_switch(job, win_hole) if win_gap else False
+        glog('tick p=%.1f win_gap=%s hole=%s job[%s..%s] vt=%s -> %s'
+             % (p, win_gap, win_hole,
+                getattr(job, 'pass_start', None), getattr(job, 'pass_end', None),
+                getattr(job, 'video_t', None), 'SWITCH' if sw else 'keep'))
+        if win_gap and sw:
+            paused = bool(getattr(job, 'pause', False))
+            fg = bool(getattr(job, 'foreground', False))
+            if not kill_job(job):
+                return              # 旧作业还没退出，别起第二个
+            # 换作业时保留「前台/后台」属性：用户主动点的机标即使被缺口调度
+            # 切了段，也还是前台模式（画面跟着走）；后台补扫则一直是后台。
+            new = start_gap_job(path, dur, win_gap, p, foreground=fg)
+            if new is not None:
+                new.pause = paused
+        return
+
+    # 没有作业在跑：挑下一个缺口开扫
+    if not gs:
+        SUP['manual'] = False        # 整片补齐了，手动模式也结束
+        return
+    paused = bool(getattr(JOB, 'pause', False)) if JOB else False
+    if paused:
+        return                      # 用户暂停了，别再起新作业
+    if not playing and not SUP.get('manual'):
+        return
+    target = win_gap or gapfill.order_gaps(gs, p)[0]
+    new = start_gap_job(path, dur, target, p)
+    if new is not None:
+        new.pause = paused
+
+
+def supervisor_loop():
+    while True:
+        try:
+            SUP_WAKE.wait(timeout=0.5)
+        except Exception:
+            pass
+        SUP_WAKE.clear()
+        try:
+            supervise_once()
+        except Exception:
+            pass
+
+
+
 # ---------------- 代理转码 ----------------
+def _proxy_ok(out, src_dur=0.0):
+    """缓存里的副本是不是能用的成品。
+
+    上一次转码如果被中断（关窗口、断网、磁盘满），cache 里会留下半截 mp4。
+    浏览器拿到半截文件可能报「时长只有 2 分钟」这种莫名其妙的情况，
+    甚至根本解不出元数据、点进度条也没反应 —— 所以复用之前先验一遍。
+    """
+    try:
+        r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries',
+                            'format=duration', '-of', 'json', out],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            return False
+        d = float(json.loads(r.stdout or '{}').get('format', {}).get('duration') or 0)
+    except Exception:
+        return False
+    if d <= 0:
+        return False
+    if src_dur and d < src_dur * 0.9:      # 明显比原片短 → 是半截文件
+        return False
+    return True
+
+
 def build_proxy(path):
     os.makedirs(CACHE_DIR, exist_ok=True)
     out = os.path.join(CACHE_DIR, hashlib.sha1(key_of(path).encode()).hexdigest()[:16] + '.mp4')
-    PROXY.update(running=True, progress=0.0, path=None, error=None, token=None)
+    tmp = out + '.part'                   # 转码先写 .part，成功后再改名
+    PROXY.update(running=True, progress=0.0, path=None, error=None, token=None,
+                 eta=0, started=time.time(), dur=0.0)
+    try:
+        src_dur = float(probe(path)['duration'] or 0)
+    except Exception:
+        src_dur = 0.0
+    PROXY['dur'] = src_dur
+    # 已经有成品：验一遍，坏的就删掉重转
     if os.path.exists(out) and os.path.getsize(out) > 1024 * 1024:
-        PROXY.update(running=False, progress=1.0, path=out, token=token_for(out))
-        return
+        if _proxy_ok(out, src_dur):
+            PROXY.update(running=False, progress=1.0, path=out, token=token_for(out))
+            return
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+
+    def on_progress(line):
+        """-progress 的 out_time_ms 其实是微秒；顺便算个预计剩余时间。"""
+        if not line.startswith('out_time_ms='):
+            return
+        try:
+            pos = int(line.split('=')[1]) / 1e6
+        except Exception:
+            return
+        PROXY['progress'] = min(0.99, pos / (src_dur or 1.0))
+        if pos > 3:
+            el = time.time() - (PROXY['started'] or time.time())
+            PROXY['eta'] = int((src_dur - pos) / pos * el)
 
     def work():
         try:
-            info = probe(path)
-            dur = info['duration'] or 1.0
+            dur = src_dur or 1.0
             base = [FFMPEG, '-y', '-hide_banner', '-loglevel', 'error', '-i', path,
                     '-vf', 'scale=-2:720', '-c:a', 'aac', '-b:a', '128k',
-                    '-movflags', '+faststart', '-progress', 'pipe:1', out]
+                    '-movflags', '+faststart', '-progress', 'pipe:1', tmp]
             cmd = base[:6] + ['-c:v', 'h264_qsv', '-global_quality', '24'] + base[6:]
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  text=True, bufsize=1)
             for line in p.stdout:
-                if line.startswith('out_time_ms='):
-                    try:
-                        PROXY['progress'] = min(0.99, int(line.split('=')[1]) / 1e6 / dur)
-                    except Exception:
-                        pass
+                on_progress(line)
             p.wait()
             if p.returncode != 0:
                 cmd = base[:6] + ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24'] + base[6:]
                 p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True, bufsize=1)
                 for line in p.stdout:
-                    if line.startswith('out_time_ms='):
-                        try:
-                            PROXY['progress'] = min(0.99, int(line.split('=')[1]) / 1e6 / dur)
-                        except Exception:
-                            pass
+                    on_progress(line)
                 p.wait()
-            if p.returncode == 0 and os.path.exists(out):
-                PROXY.update(running=False, progress=1.0, path=out, token=token_for(out))
+            if p.returncode == 0 and os.path.exists(tmp):
+                os.replace(tmp, out)        # 完整转完才算成品
+                PROXY.update(running=False, progress=1.0, path=out, token=token_for(out),
+                             eta=0)
             else:
                 PROXY.update(running=False, error='转码失败')
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
         except Exception as e:
             PROXY.update(running=False, error=str(e)[:200])
 
@@ -406,12 +1764,52 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_detect_status(q)
         if u.path == '/api/friend':
             return self.api_friend(q)
+        if u.path == '/api/friend_rallies':
+            return self.api_friend_rallies(q)
+        if u.path == '/api/signal':
+            return self.api_signal()
+        if u.path == '/api/vhit':
+            return self.api_vhit()
+        if u.path == '/api/ground':
+            return self.api_ground()
+        if u.path == '/api/people':
+            return self.api_people(q)
+        if u.path == '/api/spec':
+            return self.api_spec()
         if u.path == '/api/proxy/status':
             return self._json(PROXY)
         if u.path == '/api/clip/status':
             return self._json(dict(CLIP))
         if u.path == '/api/manual/export':
             return self.api_export_manual()
+        if u.path == '/api/slowaudio/status':
+            tok = (q.get('token') or [''])[0]
+            path = TOKENS.get(tok)
+            try:
+                rate = float((q.get('rate') or ['0.25'])[0] or 0.25)
+            except (TypeError, ValueError):
+                rate = 0.25
+            variant = slow_variant_key((q.get('variant') or ['crisp'])[0])
+            ready = slow_audio_ready(path, rate, variant)
+            with SLOW_LOCK:
+                err = SLOW['error']
+            return self._json(dict(ready=bool(ready), error=err,
+                                   url=('/api/slowaudio?token=' + quote(tok) +
+                                        '&rate=' + str(rate) +
+                                        '&variant=' + quote(variant)) if ready else ''))
+        if u.path == '/api/slowaudio':
+            tok = (q.get('token') or [''])[0]
+            path = TOKENS.get(tok)
+            try:
+                rate = float((q.get('rate') or ['0.25'])[0] or 0.25)
+            except (TypeError, ValueError):
+                rate = 0.25
+            variant = slow_variant_key((q.get('variant') or ['crisp'])[0])
+            f = slow_audio_file(path, rate, variant) if path else ''
+            if not f or not os.path.isfile(f):
+                self.send_error(404, 'slow audio not ready')
+                return
+            return self.serve_file(f, stream=True)
         if u.path == '/video':
             tok = (q.get('token') or [''])[0]
             path = TOKENS.get(tok)
@@ -431,6 +1829,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        q = parse_qs(u.query)
+        if u.path == '/api/people_frame':
+            return self.api_people_frame(q)
         b = self._body()
         if u.path == '/api/open':
             return self.api_open(b)
@@ -438,6 +1839,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_save_state(b)
         if u.path == '/api/detect/start':
             return self.api_detect_start(b)
+        if u.path == '/api/detect/playhead':
+            return self.api_detect_playhead(b)
+        if u.path == '/api/detect/retarget':
+            return self.api_detect_retarget(b)
         if u.path == '/api/detect/pause':
             return self.api_detect_pause(b)
         if u.path == '/api/detect/stop':
@@ -446,6 +1851,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_clear_auto()
         if u.path == '/api/manual':
             return self.api_manual(b)
+        if u.path == '/api/court/detect':
+            return self.api_court_detect(b)
+        if u.path == '/api/slowaudio/build':
+            tok = b.get('token') or ''
+            path = TOKENS.get(tok)
+            try:
+                rate = float(b.get('rate') or 0.25)
+            except (TypeError, ValueError):
+                rate = 0.25
+            if not path:
+                return self._json({'ok': False, 'error': 'token 无效'})
+            variant = slow_variant_key(b.get('variant') or 'crisp')
+            start_slow_audio(path, rate, variant)
+            return self._json(dict(ok=True, ready=slow_audio_ready(path, rate, variant)))
         if u.path == '/api/proxy/build':
             return self.api_proxy_build()
         if u.path == '/api/clip':
@@ -461,9 +1880,25 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 具体 API ----
     def api_open(self, b):
         global JOB
-        if JOB and not JOB._finished:
-            return self._json({'cancelled': True, 'error': '检测进行中，请先终止检测'}, 409)
         path = b.get('path')
+        # 有机标作业在跑的时候：
+        #   - 打开的是同一个视频 → 放行（作业照跑，前端接管它、显示暂停/终止）
+        #   - 要换别的视频 / 弹文件对话框 → 挡下来，但要把作业状态一起返回，
+        #     前端才能显示「暂停/终止」按钮给用户一条出路（不然就死锁了）
+        if JOB and not JOB._finished:
+            job_path = os.path.abspath(getattr(JOB, 'path', '') or '')
+            same = False
+            if path:
+                try:
+                    same = (os.path.normcase(os.path.abspath(path)) ==
+                            os.path.normcase(job_path))
+                except Exception:
+                    same = False
+            if not same:
+                return self._json({'cancelled': True, 'error': '检测进行中，请先终止检测',
+                                   'det': det_brief()}, 409)
+        else:
+            same = False
         err = ''
         if not path:
             path, err = self.ask_video()
@@ -471,6 +1906,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'cancelled': True, 'error': err})
         path = os.path.abspath(path)
         CURRENT['path'] = path
+        PLAY['t'] = 0.0
+        PLAY['playing'] = False
+        # 重新打开正在检测的同一个视频 → 保留「手动补扫」标记，
+        # 不然当前这遍扫完后，缺口调度就不会接着补下一段了。
+        if not same:
+            SUP['manual'] = False
         with STATE_LOCK:
             STATE['__last__'] = path
         save_state()
@@ -483,13 +1924,30 @@ class Handler(BaseHTTPRequestHandler):
         proxy_path = os.path.join(CACHE_DIR,
                                   hashlib.sha1(key_of(path).encode()).hexdigest()[:16] + '.mp4')
         proxy_token = token_for(proxy_path) if os.path.exists(proxy_path) else None
+        gi = gap_info(path)
         with STATE_LOCK:
             state_out = dict(time=st.get('time', 0), viewStart=st.get('viewStart', 0),
                              viewSpan=st.get('viewSpan', 0), manual=st['manual'],
                              auto=st['auto'], detectedUntil=st.get('detectedUntil', 0),
-                             hits=st['hits'], neg_hits=st['neg_hits'], auto_hits=st['auto_hits'])
+                             hits=st['hits'], neg_hits=st['neg_hits'], auto_hits=st['auto_hits'],
+                             landings=st['landings'],
+                             auto_lands=st.get('auto_lands') or [],
+                             shoe_cont=st.get('shoe_cont') or [],
+                             shoe_burst=st.get('shoe_burst') or [],
+                             footstep=st.get('footstep') or [],
+                             auto_shoe_cont=st.get('auto_shoe_cont') or [],
+                             auto_shoe_burst=st.get('auto_shoe_burst') or [],
+                             auto_footstep=st.get('auto_footstep') or [],
+                             vhit_manual=st.get('vhit_manual') or [],
+                             hits_audible=st.get('hits_audible') or [],
+                             man_events=st.get('man_events') or [],
+                             coverage=st.get('coverage') or [],
+                             coverage_motion=st.get('coverage_motion') or [],
+                             coverage_seg=st.get('coverage_seg') or [],
+                             court=st.get('court') or None)
         self._json(dict(cancelled=False, path=path, name=os.path.basename(path),
                         token=tok, video=info, playable=playable(info), state=state_out,
+                        gaps=gi['gaps'], covered=gi['covered'],
                         proxyToken=proxy_token))
 
     def ask_video(self):
@@ -537,17 +1995,168 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'hits': [], 'error': str(e)[:200]})
         return self._json({'hits': hits, 'n': len(hits)})
 
+    def api_friend_rallies(self, q):
+        """「朋友机标回合」轨道：朋友的 badminton 切回合算法。
+
+        mode=classic 经典声画（10fps 运动量 + 击球声）；
+        mode=two     两轮精修（TrackNet 球路 + MoveNet 姿态）。
+        首次计算在后台线程跑，前端轮询本接口直到 running=false。
+        """
+        path = CURRENT.get('path')
+        mode = (q.get('mode') or ['classic'])[0]
+        if mode not in ('classic', 'two'):
+            mode = 'classic'
+        if not path:
+            return self._json({'rallies': [], 'running': False, 'mode': mode,
+                               'error': '没有打开视频'})
+        refresh = (q.get('refresh') or ['0'])[0] in ('1', 'true')
+        try:
+            import friend_rally
+            j = friend_rally.status(path, mode, refresh=refresh)
+        except Exception as e:
+            return self._json({'rallies': [], 'running': False, 'mode': mode,
+                               'error': str(e)[:300]})
+        j['n'] = len(j.get('rallies') or [])
+        return self._json(j)
+
+    def api_court_detect(self, b):
+        path = b.get('path') or CURRENT.get('path')
+        if not path or not os.path.isfile(path):
+            return self._json({'error': '没有打开视频'}, 400)
+        try:
+            t = float(b.get('time') or PLAY.get('t') or 0)
+        except (TypeError, ValueError):
+            t = 0.0
+        try:
+            out = detect_court_lines(path, t)
+        except Exception as e:
+            return self._json({'error': '检测球场线失败：%s' % e}, 500)
+        if out.get('error'):
+            return self._json(out, 500)
+        return self._json(out)
+
+    def api_signal(self):
+        """时间轴「显示信号轨道」的数据：击球声强度 + 画面运动量。
+
+        检测时是浏览器增量拿的，刷新就没了；这里从服务端缓存读回来。
+        """
+        path = CURRENT.get('path')
+        if not path:
+            return self._json({'hits': [], 'motion': [], 'saved': ''})
+        j = load_signal_track(path)
+        j['n_hit'] = len(j.get('hits') or [])
+        j['n_mot'] = len(j.get('motion') or [])
+        return self._json(j)
+
+    def api_people_frame(self, q):
+        """调试用：直接对前端上传的当前画面做人员检测，避免抽帧延迟。"""
+        try:
+            n = int(self.headers.get('Content-Length', '0') or 0)
+        except (TypeError, ValueError):
+            n = 0
+        body = self.rfile.read(n) if n > 0 else b''
+        img = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR) if body else None
+        if img is None:
+            return self._json({'people': [], 'error': 'image'})
+        try:
+            t = float((q.get('t') or ['0'])[0] or 0)
+        except (TypeError, ValueError):
+            t = 0.0
+        with _CAP_LOCK:
+            prev = _LAST_CAP['img']
+            if prev is not None and abs(t - _LAST_CAP['t']) > 0.6:
+                prev = None
+            _LAST_CAP['img'] = img
+            _LAST_CAP['t'] = t
+        try:
+            return self._json(_detect_people_img(img, prev, t))
+        except Exception as e:
+            return self._json({'people': [], 'error': str(e)})
+
+    def api_people(self, q):
+        """兼容旧页面：人员检测已改为前端上传当前帧的 POST 接口。"""
+        return self._json({'people': [], 'error': 'use /api/people_frame'})
+
+    def api_vhit(self):
+        """时间轴「击球画面」轨道：scene_hit.py 离线算好的挥拍速度分数与峰点。"""
+        path = CURRENT.get('path')
+        if not path:
+            return self._json({'score': [], 'events': [], 'saved': '', 'stats': {},
+                               'error': '没有打开视频'})
+        j = load_vhit(path)
+        j['n_pt'] = len(j.get('score') or [])
+        j['n_event'] = len(j.get('events') or [])
+        if not j['n_pt']:
+            j['hint'] = ('还没有画面信号：运行 venv\\Scripts\\python.exe scene_hit.py '
+                         '"%s" 生成' % path)
+        return self._json(j)
+
+    def api_ground(self):
+        """时间轴「场地活动」轨道：俯视光流活动分 + 每帧的人（group）位置与箭头。"""
+        path = CURRENT.get('path')
+        if not path:
+            return self._json({'score': [], 'groups': [], 'saved': '', 'stats': {},
+                               'error': '没有打开视频'})
+        j = load_ground(path)
+        j['n_pt'] = len(j.get('score') or [])
+        j['n_group'] = len(j.get('groups') or [])
+        j['n_people'] = len(j.get('people') or [])
+        if not j['n_pt']:
+            j['hint'] = '还没有场地活动数据：开始机标扫描后会自动生成'
+        return self._json(j)
+
+    def api_spec(self):
+        """时间轴「频谱图」轨道：整段频谱大图 + 尺寸元信息。"""
+        path = CURRENT.get('path')
+        if not path:
+            return self._json({'ok': False, 'error': '没有打开视频'})
+        mf = spec_meta(path)
+        pf = spec_png(path)
+        if not (os.path.isfile(mf) and os.path.isfile(pf)):
+            return self._json({'ok': False,
+                               'hint': '还没有频谱图：运行 venv\\Scripts\\python.exe '
+                                       '<生成脚本> "%s"' % path})
+        try:
+            with open(mf, encoding='utf-8') as f:
+                m = json.load(f)
+        except Exception:
+            return self._json({'ok': False})
+        m['ok'] = True
+        m['url'] = '/sig/' + os.path.basename(pf)
+        return self._json(m)
+
     def api_state(self):
         path = CURRENT.get('path')
         if not path:
             return self._json(dict(open=False, last=STATE.get('__last__')))
         st = get_state(path)
+        gi = gap_info(path)
+        # 机标回合的「最终版」在后台算（击球声链 + 发球画 + 死球画）。
+        # 老状态文件里没有 auto_final 时，这里按当前数据补算一次。
+        final = ensure_auto_final(st, path)
         with STATE_LOCK:
             out = dict(open=True, path=path, name=os.path.basename(path),
                        time=st.get('time', 0), viewStart=st.get('viewStart', 0),
                        viewSpan=st.get('viewSpan', 0), manual=st['manual'],
-                       auto=st['auto'], detectedUntil=st.get('detectedUntil', 0),
-                       hits=st['hits'], neg_hits=st['neg_hits'], auto_hits=st['auto_hits'])
+                       auto=st['auto'], auto_final=final,
+                       detectedUntil=st.get('detectedUntil', 0),
+                       hits=st['hits'], neg_hits=st['neg_hits'], auto_hits=st['auto_hits'],
+                       landings=st['landings'],
+                       auto_lands=st.get('auto_lands') or [],
+                       shoe_cont=st.get('shoe_cont') or [],
+                       shoe_burst=st.get('shoe_burst') or [],
+                       footstep=st.get('footstep') or [],
+                       auto_shoe_cont=st.get('auto_shoe_cont') or [],
+                       auto_shoe_burst=st.get('auto_shoe_burst') or [],
+                       auto_footstep=st.get('auto_footstep') or [],
+                       vhit_manual=st.get('vhit_manual') or [],
+                       hits_audible=st.get('hits_audible') or [],
+                       man_events=st.get('man_events') or [],
+                       coverage=st.get('coverage') or [],
+                       coverage_motion=st.get('coverage_motion') or [],
+                       coverage_seg=st.get('coverage_seg') or [],
+                       court=st.get('court') or None,
+                       gaps=gi['gaps'], covered=gi['covered'])
         return self._json(out)
 
     def api_save_state(self, b):
@@ -574,12 +2183,31 @@ class Handler(BaseHTTPRequestHandler):
                 st['viewStart'] = round(float(b['viewStart']), 2)
             if 'viewSpan' in b:
                 st['viewSpan'] = round(float(b['viewSpan']), 2)
+            if 'court' in b:
+                st['court'] = normalize_court(b['court'])
             if 'manual' in b:
                 st['manual'] = b['manual']
             if 'hits' in b:
                 st['hits'] = sorted(round(float(x), 2) for x in b['hits'])
             if 'neg_hits' in b:
                 st['neg_hits'] = sorted(round(float(x), 2) for x in b['neg_hits'])
+            if 'landings' in b:
+                st['landings'] = sorted(round(float(x), 2) for x in b['landings'])
+            if 'hits_audible' in b:
+                st['hits_audible'] = sorted(round(float(x), 2) for x in b['hits_audible'])
+            if 'man_events' in b:
+                st['man_events'] = [
+                    {'t': round(float(e['t']), 2), 'type': str(e['type'])}
+                    for e in b['man_events']
+                    if isinstance(e, dict) and 't' in e and 'type' in e]
+            for _k in ('shoe_cont', 'shoe_burst', 'footstep'):
+                if _k in b:
+                    new = sorted(round(float(x), 2) for x in b[_k])
+                    old = st.get(_k) or []
+                    # 旧页面手里是空列表，一次保存就会把已有标注清空 —— 拒绝骤降
+                    if len(old) >= 2 and len(new) < max(1, len(old) // 2):
+                        continue
+                    st[_k] = new
             # auto / detectedUntil 由检测作业维护，不接受前端回写，
             # 否则多个标签页会把旧结果覆盖回来
             st['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
@@ -587,37 +2215,132 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({'ok': True})
 
     def api_detect_start(self, b):
-        global JOB
+        """开始机标。
+
+        2026-11-29 起按「缺口」起作业：先算当前视频还缺哪几段，
+        挑播放头所在的那个缺口，从播放头这一侧开始扫。
+        """
+        global JOB, JOB_GEN
         path = CURRENT.get('path')
         if not path:
             return self._json({'error': '没有打开视频'}, 400)
+        # 已经有作业在跑 → 停掉它，按这次请求的位置重起。
+        # （原来这里是直接报 409「检测正在进行」。但后台监督线程可能刚用
+        #   一个 seek 中途的中间位置起了作业（浏览器 seek 过程中会连着报
+        #   几个 timeupdate），把用户「从这里开始」的明确要求挡掉了，
+        #   表现就是机标起点比播放头差了好几秒。显式操作应该压过后台猜测。）
         if JOB and not JOB._finished:
-            return self._json({'error': '检测正在进行'}, 409)
+            if not kill_job(JOB):
+                return self._json({'error': '旧检测作业没有正常退出，稍后再试'}, 409)
+        SUP['stopped'] = False        # 用户主动开始 → 解除之前「终止」留下的禁令
+        _LAST_USER_ACTION['t'] = time.time()   # 告诉监督线程「别插队」
         info = probe(path)
-        start = float(b.get('from') or 0)
-        start = max(0.0, min(start, max(0.0, info['duration'] - 1.0)))
-        if info['duration'] - start < 1.0:
+        dur = float(info['duration'] or 0)
+        try:
+            start = float(b.get('from') or 0)
+        except (TypeError, ValueError):
+            start = 0.0
+        start = max(0.0, min(start, max(0.0, dur - 1.0)))
+        if dur - start < 1.0:
             return self._json({'error': '当前位置已接近片尾'}, 400)
-        JOB = DetectJob(path, start, info['duration'])
-        JOB.start()
-        return self._json({'ok': True, 'start': start, 'end': info['duration']})
+        PLAY['t'] = start
+        SUP['manual'] = True          # 手动模式：即使没在播放也把缺口补完
+        st = get_state(path)
+        gs = gapfill.gaps(st.get('coverage') or [], dur)
+        target = gapfill.pick_target(gs, start, GAP_WINDOW)
+        if not target:
+            target = (0.0, dur)
+        job = start_gap_job(path, dur, target, start, foreground=True)
+        if not job:
+            return self._json({'error': '无法生成扫描区间'}, 400)
+        return self._json({'ok': True, 'start': job.t0, 'end': job.t1,
+                           'gen': JOB_GEN, 'gap': [target[0], target[1]],
+                           'segs': [list(s) for s in job.passes]})
+
+    def api_detect_playhead(self, b):
+        """前端上报播放位置和播放状态。
+
+        缺口调度靠它盯住「当前播放位置后面 0~30s」有没有机标数据缺口。
+        这里只记录位置，真正的「切作业」由监督线程去做（避免 HTTP 请求被换作业卡住）。
+
+        resume=1 表示「用户重新开始播了」→ 解除之前点「终止」留下的禁令，
+        缺口调度可以继续自动补扫。
+        """
+        try:
+            t = float(b.get('t') or 0.0)
+        except (TypeError, ValueError):
+            t = 0.0
+        PLAY['t'] = max(0.0, t)
+        PLAY['playing'] = bool(b.get('playing'))
+        PLAY['at'] = time.time()
+        if b.get('resume'):
+            SUP['stopped'] = False
+        SUP_WAKE.set()
+        gi = gap_info()
+        return self._json({'ok': True, 't': PLAY['t'], 'playing': PLAY['playing'],
+                           'gaps': gi['gaps'], 'covered': gi['covered']})
+
+    def api_detect_retarget(self, b):
+        """老前端调用的「改播放位置」接口。
+
+        2026-11-29 起语义变了：**不再**一改位置就把机标整体切过去，
+        只把新位置报给服务端，由缺口调度按「播放头后面 0~30s 有没有缺口」来决定。
+        """
+        try:
+            t = float(b.get('t'))
+        except (TypeError, ValueError):
+            t = 0.0
+        PLAY['t'] = max(0.0, t)
+        PLAY['playing'] = True
+        PLAY['at'] = time.time()
+        SUP_WAKE.set()
+        return self._json({'ok': True, 'running': bool(JOB and not JOB._finished),
+                           'gen': JOB_GEN})
 
     def api_detect_status(self, q):
+        # 前端顺手把播放头报上来：缺口调度要盯住「播放头后面 0~30s」
+        try:
+            ph = (q.get('ph') or [None])[0]
+            if ph is not None:
+                PLAY['t'] = max(0.0, float(ph))
+        except (TypeError, ValueError):
+            pass
+        gi = gap_info()
+        stopped = bool(SUP.get('stopped'))
         if not JOB:
             return self._json(dict(running=False, exists=False, auto=[],
                                    hits=[], motion=[], n_hit=0, n_mot=0,
-                                   progress=0, processed=0))
+                                   progress=0, processed=0, gen=JOB_GEN,
+                                   gaps=gi['gaps'], covered=gi['covered'],
+                                   duration=gi['duration'], job_path='', stopped=stopped,
+                                   # 没有作业时也要有这个字段：前端靠它判断
+                                   # 「这个作业该不该带着画面走」，缺字段会让前端
+                                   # 拿到 undefined（虽然 falsy，但两个分支不一致）。
+                                   foreground=False,
+                                   gapfill=bool(gi['gaps']) and not stopped
+                                   and bool(PLAY.get('playing'))))
         a = int((q.get('after_seg') or ['0'])[0])
         h = int((q.get('after_hit') or ['0'])[0])
         m = int((q.get('after_mot') or ['0'])[0])
         out = JOB.status(a, h, m)
         out['exists'] = True
+        out['gen'] = JOB_GEN
+        out['retarget'] = bool(getattr(JOB, 'retargeting', False))
+        out['job_path'] = os.path.abspath(getattr(JOB, 'path', '') or '')
+        out['foreground'] = bool(getattr(JOB, 'foreground', False))
+        out['stopped'] = stopped
+        out['gaps'] = gi['gaps']
+        out['covered'] = gi['covered']
+        out['duration'] = gi['duration']
+        out['gapfill'] = (bool(gi['gaps']) and not stopped and
+                          (bool(PLAY.get('playing')) or bool(out.get('running'))))
         path = CURRENT.get('path')
         if path:
             with STATE_LOCK:
                 st = get_state(path)
                 out['auto'] = [dict(g) for g in st['auto']]
                 out['auto_hits'] = [list(x) for x in st['auto_hits']]
+                out['auto_lands'] = [float(x) for x in (st.get('auto_lands') or [])]
         else:
             out['auto'] = []
             out['auto_hits'] = []
@@ -630,6 +2353,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({'ok': True, 'paused': JOB.pause})
 
     def api_detect_stop(self):
+        global JOB
+        SUP['manual'] = False
+        SUP['stopped'] = True     # 别让缺口调度 0.5s 后又把它起回来
         if JOB:
             JOB.kill()
             JOB.pause = False
@@ -651,30 +2377,82 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(0.05)
         st = get_state(path)
         backup_state_file(force=True)
+        # 时间轴上画出来的机标轨道，数据不一定在 app_state.json 里：
+        #   「击球画」= 扫描实时写入的 sig/vhit_<key>.json
+        #   「声音频谱」= 扫描实时渲染的 sig/spec_<key>.png/.json + 原始列 .npz
+        # 「清除」要把它们一起挪走，否则界面说清了、轨道还在。
+        # 都是改名成 .bak（可恢复）。
+        vbak = clear_cache_file(vhit_file(path))
+        gbak = clear_cache_file(ground_file(path))
+        sbak = clear_cache_file(signal_track_file(path))
+        spbak = clear_cache_file(spec_png(path))
+        spmbak = clear_cache_file(spec_meta(path))
+        spcbak = clear_cache_file(spec_cols_file(path))
+        with SPEC_LOCK:
+            SPEC_MEM.pop(key_of(path), None)
         with STATE_LOCK:
             st['auto'] = []
+            st['auto_final'] = []
+            st.pop('auto_final_stamp', None)
             st['auto_hits'] = []
+            st['auto_lands'] = []
+            st['auto_shoe_cont'] = []
+            st['auto_shoe_burst'] = []
+            st['auto_footstep'] = []
             st['detectedUntil'] = 0.0
+            st['coverage'] = []        # 声音击球账本
+            st['coverage_motion'] = []  # 画面运动量账本
+            st['coverage_seg'] = []     # 回合段账本
             st['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
         save_state()
-        return self._json({'ok': True, 'path': path})
+        return self._json({'ok': True, 'path': path,
+                           'vhit_backup': vbak, 'ground_backup': gbak,
+                           'signal_backup': sbak,
+                           'spec_backup': spbak, 'spec_meta_backup': spmbak,
+                           'spec_cols_backup': spcbak})
 
     def api_manual(self, b):
         path = CURRENT.get('path')
         if not path:
             return self._json({'error': 'no video'}, 400)
         st = get_state(path)
-        if 'manual' in b and manual_drop_blocked(st['manual'], b['manual'], b.get('force')):
+        # 「豁免骤降保护」按类别给：清空球落只豁免球落，不会连带把别的类别写回去。
+        # 老前端只发 force=true（整体豁免），保持兼容。
+        fk = b.get('force_keys')
+        if fk is None:
+            fk = ['manual', 'hits', 'neg_hits', 'landings'] if b.get('force') else []
+
+        def forced(key):
+            return key in fk
+
+        if 'manual' in b and not forced('manual') and \
+                manual_drop_blocked(st['manual'], b['manual'], False):
             return self._json({
                 'error': '人标回合从 %d 个骤降到 %d 个，已拒绝写入以防误覆盖' % (
                     len(st['manual']), len(b['manual'])),
                 'manual': len(st['manual']), 'incoming': len(b['manual'])
             }, 409)
-        if 'hits' in b and hits_drop_blocked(st['hits'], b['hits'], b.get('force')):
+        if 'hits' in b and not forced('hits') and \
+                hits_drop_blocked(st['hits'], b['hits'], False):
             return self._json({
                 'error': '人标击球从 %d 个骤降到 %d 个，已拒绝写入以防误覆盖' % (
                     len(st['hits']), len(b['hits'])),
                 'hits': len(st['hits']), 'incoming': len(b['hits'])
+            }, 409)
+        if 'landings' in b and not forced('landings') and \
+                landings_drop_blocked(st['landings'], b['landings'], False):
+            return self._json({
+                'error': '人标球落从 %d 个骤降到 %d 个，已拒绝写入以防误覆盖' % (
+                    len(st['landings']), len(b['landings'])),
+                'landings': len(st['landings']), 'incoming': len(b['landings'])
+            }, 409)
+        if 'hits_audible' in b and not forced('hits_audible') and \
+                audible_drop_blocked(st.get('hits_audible'), b['hits_audible'], False):
+            return self._json({
+                'error': '人标可闻击球从 %d 个骤降到 %d 个，已拒绝写入以防误覆盖' % (
+                    len(st.get('hits_audible') or []), len(b['hits_audible'])),
+                'hits_audible': len(st.get('hits_audible') or []),
+                'incoming': len(b['hits_audible'])
             }, 409)
         with STATE_LOCK:
             st['manual'] = b.get('manual', st['manual'])
@@ -682,9 +2460,29 @@ class Handler(BaseHTTPRequestHandler):
                 st['hits'] = sorted(round(float(x), 2) for x in b['hits'])
             if 'neg_hits' in b:
                 st['neg_hits'] = sorted(round(float(x), 2) for x in b['neg_hits'])
+            if 'landings' in b:
+                st['landings'] = sorted(round(float(x), 2) for x in b['landings'])
+            if 'hits_audible' in b:
+                st['hits_audible'] = sorted(round(float(x), 2) for x in b['hits_audible'])
+            if 'man_events' in b:
+                st['man_events'] = [
+                    {'t': round(float(e['t']), 2), 'type': str(e['type'])}
+                    for e in b['man_events']
+                    if isinstance(e, dict) and 't' in e and 'type' in e]
+            for _k in ('shoe_cont', 'shoe_burst', 'footstep'):
+                if _k in b:
+                    new = sorted(round(float(x), 2) for x in b[_k])
+                    old = st.get(_k) or []
+                    # 旧页面手里是空列表，一次保存就会把已有标注清空 —— 拒绝骤降
+                    if not forced(_k) and len(old) >= 2 and len(new) < max(1, len(old) // 2):
+                        continue
+                    st[_k] = new
+            if 'vhit_manual' in b:
+                st['vhit_manual'] = sorted(round(float(x), 2) for x in b['vhit_manual'])
         save_state()
         return self._json({'ok': True, 'count': len(st['manual']), 'hits': len(st['hits']),
-                           'neg_hits': len(st['neg_hits'])})
+                           'neg_hits': len(st['neg_hits']), 'landings': len(st['landings']),
+                           'hits_audible': len(st.get('hits_audible') or [])})
 
     def api_export_manual(self):
         path = CURRENT.get('path')
@@ -734,6 +2532,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'no video'}, 400)
         a = float(b.get('start', 0))
         e2 = float(b.get('end', 0))
+        a = max(0.0, a - LEAD_IN)      # 导出往前多带一秒（不改回合数据）
         if e2 - a < 0.3:
             return self._json({'error': '区间太短'}, 400)
         try:
@@ -749,9 +2548,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'no video'}, 400)
         a = float(b.get('start', 0))
         e2 = float(b.get('end', 0))
+        a = max(0.0, a - LEAD_IN)      # 导出往前多带一秒（不改回合数据）
         if e2 - a < 0.3:
             return self._json({'error': '区间太短'}, 400)
-        outdir, out = clip_path_of(path, a, e2)
+        try:
+            outdir, out = clip_path_of(path, a, e2)
+        except Exception as e:
+            # 目录不可写等情况必须明确返回，否则连接被关闭、前端只看到「没有导出成功的文件」
+            return self._json({'ok': False, 'error': '导出目录不可写：%s' % str(e)[:160]}, 500)
         # 已导出且比源文件新：直接复用，秒出
         if os.path.isfile(out) and os.path.getmtime(out) >= os.path.getmtime(path) \
                 and os.path.getsize(out) > 20000:
@@ -812,6 +2616,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
         if path.lower().endswith('.mp4'):
             ctype = 'video/mp4'
+        elif path.lower().endswith('.m4a'):
+            ctype = 'audio/mp4'
         elif path.lower().endswith('.csv'):
             ctype = 'text/csv; charset=utf-8'
         rng = self.headers.get('Range')
@@ -1000,6 +2806,7 @@ def main():
                   'protocol=TCP localport=%d' % (_fw_rule_name(port), port))
 
     httpd = Server((HOST, port), Handler)
+    threading.Thread(target=supervisor_loop, daemon=True).start()   # 缺口调度监督线程
     name = host_name()
     ips = lan_ips()
     print('')
@@ -1013,7 +2820,8 @@ def main():
         print('  局域网：  http://%s:%d/' % (ips[0], port))
     print('')
     print('关闭本窗口即停止服务。状态保存在 %s' % STATE_FILE)
-    threading.Timer(0.7, lambda: webbrowser.open('http://%s:%d/' % (LOOPBACK, port))).start()
+    if '--no-browser' not in sys.argv:
+        threading.Timer(0.7, lambda: webbrowser.open('http://%s:%d/' % (LOOPBACK, port))).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
