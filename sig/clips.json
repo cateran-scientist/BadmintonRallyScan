@@ -1,0 +1,32 @@
+{
+ "hit": [
+  "sig/clips/HIT_00_t007.25.wav",
+  "sig/clips/HIT_01_t007.99.wav",
+  "sig/clips/HIT_02_t008.92.wav",
+  "sig/clips/HIT_03_t009.79.wav",
+  "sig/clips/HIT_04_t010.70.wav",
+  "sig/clips/HIT_05_t011.50.wav",
+  "sig/clips/HIT_06_t014.83.wav",
+  "sig/clips/HIT_07_t015.09.wav"
+ ],
+ "land": [
+  "sig/clips/LAND_00_t000.47.wav",
+  "sig/clips/LAND_01_t012.17.wav",
+  "sig/clips/LAND_02_t015.89.wav",
+  "sig/clips/LAND_03_t043.68.wav",
+  "sig/clips/LAND_04_t045.50.wav",
+  "sig/clips/LAND_05_t067.36.wav",
+  "sig/clips/LAND_06_t072.63.wav",
+  "sig/clips/LAND_07_t077.80.wav"
+ ],
+ "shoe": [
+  "sig/clips/SHOE_00_t148.83.wav",
+  "sig/clips/SHOE_01_t133.49.wav",
+  "sig/clips/SHOE_02_t168.71.wav",
+  "sig/clips/SHOE_03_t023.05.wav",
+  "sig/clips/SHOE_04_t024.77.wav",
+  "sig/clips/SHOE_05_t121.73.wav",
+  "sig/clips/SHOE_06_t147.61.wav",
+  "sig/clips/SHOE_07_t116.44.wav"
+ ]
+}

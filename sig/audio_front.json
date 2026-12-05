@@ -1,0 +1,16 @@
+{
+ "stat": "2nd_large",
+ "floor": 3.0,
+ "k": 1.6,
+ "or_max": 4.0,
+ "or_hf": 3.0,
+ "merge": 0.21,
+ "strength": 1.3,
+ "win": 384,
+ "hop": 160,
+ "sr": 16000,
+ "coverage_old": 0.7252747252747253,
+ "coverage_new": 0.9120879120879121,
+ "n_events_old": 322,
+ "n_events_new": 687
+}
