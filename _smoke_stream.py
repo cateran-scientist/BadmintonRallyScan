@@ -14,10 +14,10 @@ stub.get_state = lambda p: {'auto': [], 'auto_hits': [], 'detectedUntil': 0}
 stub.save_state = lambda: None
 sys.modules['app_server'] = stub
 
-print('GAP 由 hazard 推出 = %.2fs (recall=%.2f, tau=%.2f)' % (GAPV := rally_stream.GAP,
-                                                            hit_gap.RECALL, hit_gap.TAU))
+print('GAP 由 hazard 推出 = %.2fs (detect_rate=%.2f, tau=%.2f)' % (GAPV := rally_stream.GAP,
+                                                            hit_gap.DETECT_RATE, hit_gap.TAU))
 for r in (0.51, 0.8, 0.95):
-    print('  若召回提到 %.2f → 断点 %.2fs' % (r, hit_gap.cut_point(r)))
+    print('  若检测率提到 %.2f → 断点 %.2fs' % (r, hit_gap.cut_point(r)))
 
 job = rally_stream.DetectJob(r'P:\tracknet\annot.mp4', 0.0, 90.0)
 t0 = time.time()

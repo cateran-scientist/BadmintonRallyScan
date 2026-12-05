@@ -143,7 +143,7 @@ def evaluate(S, segs, verbose=True, quiet=False):
         return ok, tot
 
     if not quiet:
-        print('\n 召回（按人工回合时长分桶）:')
+        print('\n 检测率（按人工回合时长分桶）:')
         for b in ('long(>=8s)', 'mid(4-8s)', 'short(<4s)'):
             if b in stats:
                 tot, ok, ds, de = stats[b]

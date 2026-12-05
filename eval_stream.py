@@ -50,7 +50,7 @@ def evaluate(manual, segs, verbose=False, tag=''):
     if verbose:
         for s, e, dur, ok, best in rows:
             print('   %s %6.2f-%6.2f (%5.1fs) best=%.2f' % ('OK  ' if ok else 'MISS', s, e, dur, best))
-    print('[%s] 召回 %d/%d  段数 %d  未匹配 %d (%.0fs)  精度 %.0f%%' % (
+    print('[%s] 检测率 %d/%d  段数 %d  未匹配 %d (%.0fs)  精度 %.0f%%' % (
         tag, hits, len(manual), len(segs), len(fp),
         sum(segs[i]['end'] - segs[i]['start'] for i in fp),
         100 * covered / max(1e-6, pred)))

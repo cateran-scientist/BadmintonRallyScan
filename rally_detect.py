@@ -147,7 +147,7 @@ def evaluate(S, segs, verbose=True):
                 print('   FP %6.2f-%6.2f (%5.2fs) hits=%d mot=%.4f conf=%.2f' %
                       (g['start'], g['end'], g['end'] - g['start'], g['hits'],
                        g['motion'], g['conf']))
-        print('\n 召回 / 边界:')
+        print('\n 检测率 / 边界:')
         for b in ('long(>=8s)', 'mid(4-8s)', 'short(<4s)'):
             if b in stats:
                 tot, ok, ds, de, clean = stats[b]

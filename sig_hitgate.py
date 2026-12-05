@@ -49,7 +49,7 @@ for j, name in enumerate(['v(±0.8s)', 'wide(±2.5s)', 'bg(1.2-4s)', 'v/bg']):
           (name, np.round(np.percentile(a, [10, 50, 90]), 3),
            np.round(np.percentile(b, [10, 50, 90]), 3)))
 
-print('\n阈值扫描（保留 hit 时）：thr   保留内/真  保留外/假   精确率')
+print('\n阈值扫描（保留 hit 时）：thr   保留内/真  保留外/假   可信度')
 for thr in np.arange(0.030, 0.056, 0.004):
     keep = feats[:, 0] >= thr
     tp = np.sum(keep & labs)
@@ -63,7 +63,7 @@ print('\n若同时要求 v>=thr 且 v/bg>=1.0：')
 for thr in np.arange(0.030, 0.050, 0.004):
     keep = (feats[:, 0] >= thr) & (feats[:, 3] >= 1.0)
     tp = np.sum(keep & labs); fp = np.sum(keep & ~labs)
-    print('  %.3f  tp=%3d/%3d fp=%3d/%3d 精确率=%.2f' %
+    print('  %.3f  tp=%3d/%3d fp=%3d/%3d 可信度=%.2f' %
           (thr, tp, labs.sum(), fp, (~labs).sum(), tp / max(1, tp + fp)))
 
 print('\n447-452s 各击球点 v(±0.8s):')

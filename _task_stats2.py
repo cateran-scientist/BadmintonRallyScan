@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""补充统计：限人工标注区间内的召回/精度，逐回合表现"""
+"""补充统计：限人工标注区间内的检测率/精度，逐回合表现"""
 import json
 import numpy as np
 
@@ -20,9 +20,9 @@ print('manual %d, auto in span %d (auto total %d)' % (len(H), len(Ai), len(A)))
 for tol in (0.3, 0.5, 0.75, 1.0):
     rec = np.mean([np.min(np.abs(A - h)) <= tol for h in H])
     pre = np.mean([np.min(np.abs(H - a)) <= tol for a in Ai])
-    print('tol %.2f  recall %.2f  precision %.2f' % (tol, rec, pre))
+    print('tol %.2f  detect_rate %.2f  precision %.2f' % (tol, rec, pre))
 
-# 逐个“人工回合”看召回
+# 逐个“人工回合”看检测率
 mans = sorted([tuple(x) for x in s['manual']])
 print('\nidx  span              hits  matched(<0.5)')
 for i, (a, b) in enumerate(mans, 1):

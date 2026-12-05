@@ -157,7 +157,7 @@ def evaluate(S, segs, verbose=True):
             for i in fp:
                 print('   FP %6.2f-%6.2f (%5.2fs)' % (segs[i][0], segs[i][1],
                                                       segs[i][1] - segs[i][0]))
-        print('\n 召回 / 边界:')
+        print('\n 检测率 / 边界:')
         for b in ('long(>=8s)', 'mid(4-8s)', 'short(<4s)'):
             if b in stats:
                 tot, ok, ds, de, clean = stats[b]
@@ -177,7 +177,7 @@ def score_of(st, S):
     lo_t, lo_o, ds, de, clean = stats.get('long(>=8s)', [0, 0, [], [], 0])
     all_ok = sum(v[1] for v in stats.values())
     fp_dur = sum(st['segs'][i][1] - st['segs'][i][0] for i in st['fp'])
-    # 长回合：召回 + 边界合格 都算分
+    # 长回合：检测率 + 边界合格 都算分
     return (60 * lo_o / max(1, lo_t) + 40 * clean / max(1, lo_t)
             + 25 * all_ok / len(S.manual) - fp_dur / 40)
 

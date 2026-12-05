@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在已保存的整片结果上试各种"短段过滤"规则，看精度/召回变化"""
+"""在已保存的整片结果上试各种"短段过滤"规则，看精度/检测率变化"""
 import json
 
 R = json.load(open('sig/test_result.json', encoding='utf-8'))
@@ -30,8 +30,8 @@ for g, tp in rows:
         g['start'], g['end'], g['end'] - g['start'], g['hits'], g['score'],
         g['motion'], g['intensity'], 'TP' if tp else 'FP'))
 
-# 召回：人工里被覆盖的段
-def recall(segs):
+# 检测率：人工里被覆盖的段
+def detect_rate(segs):
     hit = [m for m in M if any(min(m[1], g['end']) - max(m[0], g['start']) > 0.4 for g in segs)]
     long_ = [m for m in M if m[1] - m[0] >= 8.0]
     hitl = [m for m in long_ if any(min(m[1], g['end']) - max(m[0], g['start']) > 0.4 for g in segs)]
@@ -41,7 +41,7 @@ def recall(segs):
 def stats(name, segs):
     n = len(segs)
     tp = sum(1 for g in segs if overlaps(g['start'], g['end']))
-    h, hl, ln = recall(segs)
+    h, hl, ln = detect_rate(segs)
     p = tp / n if n else 0
     r = h / len(M)
     f1 = 2 * p * r / (p + r) if p + r else 0

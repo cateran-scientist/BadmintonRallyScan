@@ -154,7 +154,7 @@ if __name__ == '__main__':
         P = dict(base); P.update(dict(zip(keys, vals)))
         sg = segment(S, hits, P)
         e = evaluate(M, sg)
-        # 分数：召回为主，精度和边界次之
+        # 分数：检测率为主，精度和边界次之
         score = 100 * e['rec'] + 22 * e['prec'] - 0.45 * e['fp_dur'] \
                 - 1.6 * (e['ds'] - 1.0 if e['ds'] < 6 else 6) - 1.0 * (e['de'] - 1.2 if e['de'] < 6 else 6)
         rows.append((score, P, e))

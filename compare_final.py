@@ -58,10 +58,10 @@ def evaluate(name, manual, segs):
             print('   %6.2f-%6.2f (%5.1fs) MISS' % (s, e, e - s))
     ds_all = [abs(x[3]) for x in long_stats if x[2]]
     de_all = [abs(x[4]) for x in long_stats if x[2]]
-    print(' 长回合召回 %d/%d，起点|误差|均 %.2fs，终点|误差|均 %.2fs' %
+    print(' 长回合检测率 %d/%d，起点|误差|均 %.2fs，终点|误差|均 %.2fs' %
           (okn, len(long_stats), sum(ds_all) / max(1, len(ds_all)),
            sum(de_all) / max(1, len(de_all))))
-    print(' 全部回合召回 %d/%d；检测段 %d，未匹配 %d（共 %.0fs）' %
+    print(' 全部回合检测率 %d/%d；检测段 %d，未匹配 %d（共 %.0fs）' %
           (hits, len(manual), len(segs), len(fp),
            sum(segs[i][1] - segs[i][0] for i in fp)))
 

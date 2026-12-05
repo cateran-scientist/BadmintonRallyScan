@@ -19,7 +19,7 @@ print('回合内 0.5s 运动量: n=%d p10=%.3f p25=%.3f p50=%.3f p75=%.3f p90=%.
 print('回合外 0.5s 运动量: n=%d p10=%.3f p25=%.3f p50=%.3f p75=%.3f p90=%.3f' % (
     (~ins).sum(), *[np.percentile(v[~ins], p) for p in (10, 25, 50, 75, 90)]))
 for thr in (0.02, 0.025, 0.03, 0.035, 0.04, 0.045):
-    print(' thr=%.3f  召回(秒)=%.0f%%  误报(秒)=%.0f%%' % (
+    print(' thr=%.3f  检测率(秒)=%.0f%%  误报(秒)=%.0f%%' % (
         thr, 100 * (v[ins] >= thr).mean(), 100 * (v[~ins] >= thr).mean()))
 
 # 连续 activity 段

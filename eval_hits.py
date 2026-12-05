@@ -2,7 +2,7 @@
 """击球/回合评估台（任务书 Step 0）
 
 读 app_state.json 的人标（hits / manual+backup）与机标（auto / auto_hits），输出：
-* 击球级：召回（±0.30/0.35/0.50）、精确、时间偏差中位数
+* 击球级：检测率（±0.30/0.35/0.50）、可信度、时间偏差中位数
 * 回合级：命中 / 被合并（一个大段吃掉两个回合）/ 漏检 / 误检
 * 间隔合规：回合内间隔是否落在 0.5-2.2s，有没有 <0.45s 的双击
 
@@ -57,10 +57,10 @@ def load(path='app_state.json'):
     return H, merged, A, G
 
 
-def seg_from_hits(times, method='dp', gap=2.2, recall=0.51, tau=0.35):
+def seg_from_hits(times, method='dp', gap=2.2, detect_rate=0.51, tau=0.35):
     t = np.asarray(sorted(times), float)
     if method == 'dp':
-        segs = hit_gap.decode(t, recall=recall, tau=tau)
+        segs = hit_gap.decode(t, detect_rate=detect_rate, tau=tau)
         return [(float(t[s[0]]), float(t[s[-1]]), len(s)) for s in segs]
     chains = hit_gap.split_chains(t, gap)
     return [(c[0], c[-1], len(c)) for c in chains if len(c) >= MIN_HITS]
@@ -74,7 +74,7 @@ def eval_hits(H, A):
     out = {}
     for tol in (0.30, 0.35, 0.50):
         d = np.array([np.min(np.abs(A - h)) for h in H]) if len(A) else np.full(len(H), 9.)
-        out['recall@%.2f' % tol] = float((d <= tol).mean())
+        out['detect_rate@%.2f' % tol] = float((d <= tol).mean())
     if len(A):
         inside = np.array([any(a - 1e-6 <= x <= b + 1e-6 for a, b in H and [(0, 0)]) for x in []])
     return out
@@ -126,7 +126,7 @@ def report(H, R, A, G, name):
     print('%s  机标拍 %d / 回合 %d' % (name, len(A), len(G)))
     for tol in (0.30, 0.35, 0.50):
         rec, prec, nin, nbad = pr(H, A, R, tol)
-        print('  击球 ±%.2fs  召回 %.1f%%  区间内精确 %.1f%% (%d/%d)'
+        print('  击球 ±%.2fs  检测率 %.1f%%  区间内可信度 %.1f%% (%d/%d)'
               % (tol, 100 * rec, 100 * prec, nin - nbad, nin))
     if len(A):
         d = np.array([np.min(np.abs(A - h)) for h in H])
@@ -135,7 +135,7 @@ def report(H, R, A, G, name):
     h, m, ms, f = eval_rally(R, G)
     print('  回合  命中 %d / 被合并 %d / 漏 %d / 误检 %d   (共 %d 人工回合 → %d 机标段)'
           % (h, m, ms, f, len(R), len(G)))
-    print('  召回 %.0f%%  精确 %.0f%%  F1 %.2f'
+    print('  检测率 %.0f%%  可信度 %.0f%%  F1 %.2f'
           % (100 * h / max(1, len(R)), 100 * h / max(1, h + m + f),
              2 * h / max(1, 2 * h + m + ms + f)))
     return h, m, ms, f
@@ -145,8 +145,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--reseg', default=None, help='用 auto_hits 重切：2.2 / 3.0 / dp')
     ap.add_argument('--grid', action='store_true')
-    ap.add_argument('--grid2', action='store_true', help='DP 的 recall × tau 扫描')
-    ap.add_argument('--recall', type=float, default=0.51)
+    ap.add_argument('--grid2', action='store_true', help='DP 的 detect_rate × tau 扫描')
+    ap.add_argument('--detect-rate', type=float, default=0.51)
     ap.add_argument('--tau', type=float, default=0.35)
     a = ap.parse_args()
     H, R, A, G = load()
@@ -167,22 +167,22 @@ def main():
         print('  最优 GAP=%.1f  F1=%.2f (命中 %d/合并 %d/漏 %d/误 %d)'
               % (best[1], best[0], best[2], best[3], best[4], best[5]))
     if a.grid2:
-        print('\n--- DP(hazard) 扫描：recall × tau → 回合 F1 ---')
+        print('\n--- DP(hazard) 扫描：detect_rate × tau → 回合 F1 ---')
         rows = []
         for r in (0.45, 0.51, 0.60, 0.70, 0.80, 0.90):
             for tau in (0.20, 0.30, 0.35, 0.40, 0.50, 0.60, 0.70):
-                segs = seg_from_hits(A, 'dp', recall=r, tau=tau)
+                segs = seg_from_hits(A, 'dp', detect_rate=r, tau=tau)
                 h, m, ms, f = eval_rally(R, segs)
                 f1 = 2 * h / max(1, 2 * h + m + ms + f)
                 rows.append((f1, r, tau, len(segs), h, m, ms, f))
         rows.sort(reverse=True)
         for f1, r, tau, ns, h, m, ms, f in rows[:10]:
-            print('  F1=%.3f  recall=%.2f tau=%.2f  段=%d  命中 %d 合并 %d 漏 %d 误 %d'
+            print('  F1=%.3f  detect_rate=%.2f tau=%.2f  段=%d  命中 %d 合并 %d 漏 %d 误 %d'
                   % (f1, r, tau, ns, h, m, ms, f))
     if a.reseg:
         if a.reseg == 'dp':
-            segs = seg_from_hits(A, 'dp', recall=a.recall, tau=a.tau)
-            name = 'DP(hazard) r=%.2f τ=%.2f 重切' % (a.recall, a.tau)
+            segs = seg_from_hits(A, 'dp', detect_rate=a.detect_rate, tau=a.tau)
+            name = 'DP(hazard) r=%.2f τ=%.2f 重切' % (a.detect_rate, a.tau)
         else:
             segs = seg_from_hits(A, 'thr', float(a.reseg))
             name = 'GAP=%s 重切' % a.reseg

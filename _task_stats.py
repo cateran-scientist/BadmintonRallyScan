@@ -24,7 +24,7 @@ print('manual', len(H), 'auto', len(A), 'until', s['detectedUntil'],
 
 for tol in (0.25, 0.35, 0.5, 0.75, 1.0):
     d = np.array([np.min(np.abs(A - h)) for h in H])
-    print('tol %.2f recall %.3f missing %d' % (tol, (d <= tol).mean(), (d > tol).sum()))
+    print('tol %.2f detect_rate %.3f missing %d' % (tol, (d <= tol).mean(), (d > tol).sum()))
 
 idx = [int(np.argmin(np.abs(A - h))) for h in H]
 off = A[idx] - H

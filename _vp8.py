@@ -100,7 +100,7 @@ def main():
                 f1 = 2 * prec * rec / (prec + rec + 1e-9)
                 best.append((f1, prec, rec, th_h, th_v, th_r, len(sel)))
     print('\n阈值网格（高频抬升 / 3.8-6.8k 抬升 / 高低频差）')
-    print('%-6s %-6s %-6s %6s %6s %6s %5s' % ('thH', 'thV', 'ratio', '精度', '召回', 'F1', '事件'))
+    print('%-6s %-6s %-6s %6s %6s %6s %5s' % ('thH', 'thV', 'ratio', '精度', '检测率', 'F1', '事件'))
     for f1, prec, rec, a1, a2, a3, ne in sorted(best, reverse=True)[:10]:
         print('%-6d %-6d %-6d %5.0f%% %5.0f%% %5.2f %5d' % (a1, a2, a3, 100 * prec, 100 * rec, f1, ne))
 
@@ -109,7 +109,7 @@ def main():
     for th in (3, 4, 5, 6, 8, 10, 12):
         sel = t[m_ev][hr[m_ev] >= th]
         tp = sum(1 for m in marks if np.any((m - sel >= -0.10) & (m - sel <= 0.50)))
-        print('  >=%2ddB  事件 %3d  召回 %2.0f%%  精度 %2.0f%%'
+        print('  >=%2ddB  事件 %3d  检测率 %2.0f%%  精度 %2.0f%%'
               % (th, len(sel), 100 * tp / 90, 100 * tp / max(1, len(sel))))
 
     # 现有检测器口径对照
