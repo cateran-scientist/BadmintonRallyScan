@@ -31,6 +31,23 @@ __pycache__/
 *.pkl
 *.pickle
 
+# 时间轴信号轨道缓存（按视频哈希，检测时自动重建）
+sig/signal_*.json
+sig/*.wav
+# 隔离测试用的状态副本
+app_state.test.json
+app_state.json.tmp
+# 慢放音频缓存、状态备份、离线实验中间产物
+cache/
+state_backups/
+_demucs_work/
+_vh_land/
+listen/
+verify/
+*.bak-*
+_index_backup*.html
+*.before-*.json
+
 # ============ 调试截图 / 可视化产物 ============
 chk/
 chk2/
