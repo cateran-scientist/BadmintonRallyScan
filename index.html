@@ -1784,7 +1784,8 @@ function drawPersonBoxes(w, h){
     const dist = ground ? signedDistPoly(pt, ground) : 0;
     const prob = ground ? 1 / (1 + Math.exp(-dist / 0.012)) : null;
     const col = '#ff9f43';
-    const alpha = Math.max(0.2, Math.min(1, 0.2 + 0.8 * (p[4] || 0)));
+    /* 场内概率用透明度表达：越在场地里越不透明（不再写「场内 100%」文字） */
+    const alpha = prob === null ? 0.9 : Math.max(0.15, Math.min(1, 0.15 + 0.85 * prob));
     dbgCtx.globalAlpha = alpha;
     dbgCtx.strokeStyle = col;
     dbgCtx.lineWidth = inside === true ? 3 : 1.5;
@@ -1809,9 +1810,12 @@ function drawPersonBoxes(w, h){
         .find(q => q[4] === p);
       if (tr) tid = tr[0];
     }catch(_){}
-    dbgCtx.fillText('场内 ' + (prob === null ? '--' : Math.round(prob * 100) + '%')
-                    + (tid == null ? '' : ' · 追踪 #' + tid),
-                    x1 + 2, y1 > 30 ? y1 : y2 + 15);
+    dbgCtx.globalAlpha = 1;
+    if (tid != null){
+      dbgCtx.font = 'bold 16px "Segoe UI",sans-serif';
+      dbgCtx.fillStyle = col;
+      dbgCtx.fillText('#' + tid, x1 + 2, y1 > 22 ? y1 - 3 : y2 + 19);
+    }
     dbgCtx.globalAlpha = 1;
   }
 }
@@ -2241,7 +2245,9 @@ function drawPoseExp(w, h){
       const color = e ? TRACK_COLORS[(e[0] - 1 + i * 5) % TRACK_COLORS.length] : m.color;
       if (e) drawFootTrail(w, h, tr.tracks, ti, e, color);
       const x1 = b[0] * w, y1 = b[1] * h, x2 = b[2] * w, y2 = b[3] * h;
-      dbgCtx.globalAlpha = 0.95;
+      /* 同人形框：场内概率越大越不透明 */
+      dbgCtx.globalAlpha = prob === null ? 0.95
+        : Math.max(0.15, Math.min(1, 0.15 + 0.85 * prob));
       dbgCtx.strokeStyle = color;
       dbgCtx.lineWidth = inside === true ? 3 : 1.5;
       dbgCtx.setLineDash(inside === true ? [] : [5, 4]);
@@ -2256,13 +2262,12 @@ function drawPoseExp(w, h){
       dbgCtx.fillStyle = color; dbgCtx.fill();
       dbgCtx.strokeStyle = '#000'; dbgCtx.lineWidth = 1.2; dbgCtx.stroke();
       drawSkeleton(w, h, null, kp, color);
-      dbgCtx.font = '12px "Segoe UI",sans-serif';
+      dbgCtx.globalAlpha = 1;
+      dbgCtx.font = 'bold 16px "Segoe UI",sans-serif';
       dbgCtx.textBaseline = 'bottom';
       dbgCtx.fillStyle = color;
-      dbgCtx.fillText(m.short + ' · 场内 ' + (prob === null ? '--' : Math.round(prob * 100) + '%')
-                      + (e ? ' · 追踪 #' + e[0] : ''),
-                      x1 + 2, y1 > 30 ? y1 : y2 + 15);
-      dbgCtx.globalAlpha = 1;
+      dbgCtx.fillText(m.short + (e ? ' #' + e[0] : ''),
+                      x1 + 2, y1 > 22 ? y1 - 3 : y2 + 19);
     }
   }
 }
