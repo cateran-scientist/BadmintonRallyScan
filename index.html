@@ -29,6 +29,10 @@
   #loupeCv{position:absolute;z-index:10;display:none;pointer-events:none;border-radius:8px;
            border:1px solid rgba(255,255,255,.55);box-shadow:0 6px 20px rgba(0,0,0,.55);
            background:#000}
+  /* debug 放大镜：鼠标在画面上悬停时跟随显示的局部放大图（盖在球场标定放大镜之上） */
+  #magCv{position:absolute;z-index:11;display:none;pointer-events:none;border-radius:8px;
+         border:1px solid rgba(255,255,255,.55);box-shadow:0 6px 20px rgba(0,0,0,.6);
+         background:#000}
   body.court-edit #videobar, body.court-edit #lives{display:none !important}
   .row label.chk{display:flex;align-items:center;gap:6px;font-size:13px;color:#cfd8e3;
                  white-space:nowrap;cursor:pointer;margin-right:4px}
@@ -230,6 +234,7 @@
       <canvas id="roiCv" aria-hidden="true"></canvas>
       <canvas id="dbgCv" aria-hidden="true"></canvas>
       <canvas id="loupeCv" aria-hidden="true"></canvas>
+      <canvas id="magCv" aria-hidden="true"></canvas>
       <audio id="slowAudio" preload="auto" style="display:none"></audio>
       <canvas id="smoothCv" aria-hidden="true"></canvas>
       <div id="lives">
@@ -418,6 +423,23 @@
           -->
           <label class="chk" title="第二步实验：每个框都用 YLP320 重算"><input type="checkbox" id="dbgPose1"> +YLP320</label>
           <label class="chk" title="第二步实验：每个框都用 YLP256 重算"><input type="checkbox" id="dbgPose2"> +YLP256</label>
+        </div>
+        <!-- 放大镜：鼠标在播放画面上悬停时，在光标旁边显示局部放大图（同球场标定的放大镜，
+             人形框/骨架、球场线这些叠加层一起放大）。倍率按「屏幕上看到的画面」算。 -->
+        <div class="row" style="align-items:center">
+          <label class="chk" style="margin-right:auto"
+                 title="鼠标在播放画面上悬停时，在光标旁显示局部放大图；人形框/骨架、球场线一起放大">
+            <input type="checkbox" id="magChk"> 放大镜</label>
+          <select id="magSel" title="放大倍率（相对画面上看到的尺寸）"
+                  style="flex:none;background:#252c35;color:#e6edf3;border:1px solid #3a4552;border-radius:4px;padding:2px 4px;font-size:12px">
+            <option value="2">2×</option>
+            <option value="4" selected>4×</option>
+            <option value="6">6×</option>
+            <option value="8">8×</option>
+            <option value="10">10×</option>
+            <option value="12">12×</option>
+            <option value="16">16×</option>
+          </select>
         </div>
         <div class="row">
           <span class="hint">骨架平滑</span>
@@ -1390,6 +1412,9 @@ function groundGrayFrom(src){
   return gray;
 }
 const loupeCv = $('loupeCv'), loupeCtx = loupeCv.getContext('2d');
+const magCv = $('magCv'), magCtx = magCv.getContext('2d');
+/* debug 放大镜状态：on=勾选、zoom=倍率、pt=上一次悬停位置（client 坐标）、inFrame=是否在画面里 */
+const MAG = {on: false, zoom: 4, pt: null};
 const COURT_TYPES = ['left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r'];
 const COURT_TYPE_NAMES = {left: '左边线', right: '右边线', near: '近端底线', far: '远端底线',
   net: '球网投影', net_band: '网带', post_l: '左立柱', post_r: '右立柱'};
@@ -3318,6 +3343,113 @@ function drawLoupe(clientX, clientY){
   loupeCv.style.top = Math.max(0, ly) + 'px';
   loupeCv.style.display = 'block';
 }
+/* ---------- debug「放大镜」 ----------
+   勾上后用鼠标在播放画面上悬停，光标旁出现一块局部放大图（和球场标定里的放大镜同一个思路）：
+   从 video 上抓一小块源区域，放大画到固定尺寸的小画布上；倍率按「屏幕上看到的画面」算
+   （2× 就是这个细节在屏幕上看着比原来大两倍），所以 1080p 的片子在窗口里缩放显示时，
+   倍率依然是所见即所得。人形框/骨架（dbgCv）、球场线（roiCv）这些叠加层用同样的源区域
+   一并拷进来，放大后仍然对得上画面。 */
+function magHide(){
+  MAG.pt = null;
+  if (magCv.style.display !== 'none') magCv.style.display = 'none';
+}
+function drawMag(clientX, clientY){
+  if (!MAG.on || courtEdit || !video.videoWidth || !video.clientWidth){ magCv.style.display = 'none'; return; }
+  const r = video.getBoundingClientRect();
+  const x = clientX - r.left, y = clientY - r.top;
+  if (x < 0 || y < 0 || x > r.width || y > r.height){ magCv.style.display = 'none'; return; }
+  const size = 240;
+  const dpr = window.devicePixelRatio || 1;
+  const bw = Math.round(size * dpr);
+  if (magCv.width !== bw || magCv.height !== bw){
+    magCv.width = bw; magCv.height = bw;
+    magCv.style.width = size + 'px'; magCv.style.height = size + 'px';
+  }
+  magCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  magCtx.clearRect(0, 0, size, size);
+  const zoom = Math.max(1, MAG.zoom || 4);
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const k = vw / r.width;                      // 屏幕 px → 视频 px
+  const spanS = size / zoom;                   // 源区域在屏幕上占多少 px
+  let sw = spanS * k, sh = sw;                 // 源区域（视频 px，正方形）
+  sw = Math.min(sw, vw); sh = Math.min(sh, vh);
+  let sx = Math.max(0, Math.min(vw - sw, (x - spanS / 2) * k));
+  let sy = Math.max(0, Math.min(vh - sh, (y - spanS / 2) * k));
+  const sc = size / sw;                        // 源区域 → 画布的缩放（实际生效倍率）
+  // ≥8× 用硬像素（邻点），别糊成一团；低倍率还是平滑更自然
+  magCtx.imageSmoothingEnabled = sc < 8;
+  magCtx.drawImage(video, sx, sy, sw, sh, 0, 0, size, size);
+  // debug 叠加层（人形框/骨架/地面活动）：画布像素 ↔ 画面矩形是等比映射，直接按比例切同一块贴上来。
+  // 球场线（roiCv）故意不拷：那层有整片半透明分区底色和文字标签，放大后是一大块色块，
+  // 反而看不清画面；标定球场时用它自己的放大镜（loupeCv）就够了。
+  const ssx = sx / k, ssy = sy / k, sspan = sw / k;     // 源区域（屏幕 px，相对画面左上）
+  if (dbgCv && dbgCv.style.display !== 'none' && dbgCv.width && dbgCv.clientWidth){
+    const px = ssx / r.width * dbgCv.width, py = ssy / r.height * dbgCv.height;
+    const pw = sspan / r.width * dbgCv.width, ph = sspan / r.height * dbgCv.height;
+    if (pw > 0.5 && ph > 0.5) magCtx.drawImage(dbgCv, px, py, pw, ph, 0, 0, size, size);
+  }
+  // 十字丝：标出「正在看的那个点」（源区域被画面边缘钳住时也跟着偏）
+  const cx = ((x * k) - sx) * sc, cy = ((y * k) - sy) * sc;
+  magCtx.strokeStyle = 'rgba(255,255,255,.9)'; magCtx.lineWidth = 1;
+  magCtx.beginPath();
+  magCtx.moveTo(cx - 9, cy); magCtx.lineTo(cx + 9, cy);
+  magCtx.moveTo(cx, cy - 9); magCtx.lineTo(cx, cy + 9);
+  magCtx.stroke();
+  // 实际倍率 = 画布尺寸 / 源区域在屏幕上占的 px（源区域被画面边缘钳住时会和选择值不同）
+  const realZoom = size / (sw / k);
+  magCtx.font = '12px "Segoe UI",sans-serif';
+  magCtx.fillStyle = 'rgba(255,255,255,.85)';
+  magCtx.fillText((Math.round(realZoom * 10) / 10) + '×', 6, size - 7);
+  const s = $('stage').getBoundingClientRect();
+  let lx = clientX - s.left + 18, ly = clientY - s.top + 18;
+  if (lx + size > s.width) lx = clientX - s.left - size - 18;
+  if (ly + size > s.height) ly = clientY - s.top - size - 18;
+  magCv.style.left = Math.max(0, lx) + 'px';
+  magCv.style.top = Math.max(0, ly) + 'px';
+  magCv.style.display = 'block';
+}
+/* 勾选 / 倍率：记住选择，改完立刻按上一次的悬停位置重画 */
+(function(){
+  const chk = $('magChk'), sel = $('magSel');
+  if (!chk || !sel) return;
+  try{
+    const o = JSON.parse(localStorage.getItem('tl.mag') || '{}');
+    MAG.on = !!o.on;
+    if (+o.zoom > 0) MAG.zoom = +o.zoom;
+  }catch(_){}
+  chk.checked = MAG.on;
+  sel.value = String(MAG.zoom);
+  if (sel.value !== String(MAG.zoom)) sel.value = '4';
+  const saveMag = () => {
+    try{ localStorage.setItem('tl.mag', JSON.stringify({on: MAG.on, zoom: MAG.zoom})); }catch(_){}
+  };
+  chk.onchange = () => {
+    MAG.on = chk.checked;
+    saveMag();
+    if (!MAG.on) magHide();
+  };
+  sel.onchange = () => {
+    MAG.zoom = Math.max(1, +sel.value || 4);
+    saveMag();
+    if (MAG.on && MAG.pt) drawMag(MAG.pt[0], MAG.pt[1]);
+  };
+})();
+/* 悬停跟随：点在画面上才显示（播放条 / 右上角圆标不触发） */
+$('stage').addEventListener('pointermove', e => {
+  if (!MAG.on) return;
+  if (e.target.closest('#videobar') || e.target.closest('#lives') ||
+      e.target.closest('button') || e.target.closest('select')){
+    magHide(); return;
+  }
+  MAG.pt = [e.clientX, e.clientY];
+  drawMag(e.clientX, e.clientY);
+});
+$('stage').addEventListener('pointerleave', () => { if (MAG.on) magHide(); });
+/* 播放中画面一直在变 → 每帧按上一次位置重画（暂停时也保持显示，不闪） */
+(function magFrameLoop(){
+  if (MAG.on && MAG.pt) drawMag(MAG.pt[0], MAG.pt[1]);
+  requestAnimationFrame(magFrameLoop);
+})();
 function courtInfoText(){  if (courtSel < 0 || !courtData.lines[courtSel]){
     $('courtInfo').textContent = '';
     return;
