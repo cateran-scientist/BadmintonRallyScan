@@ -75,6 +75,34 @@ const shotClip = async (name) => {
   await hover(rect.l + rect.w * 0.41, rect.t + rect.h * 0.72); await sleep(400);
   console.log('2× →', JSON.stringify(await ev(`[MAG.zoom, magCv.style.display]`)));
   await shotClip('sig/mag_2x_clip.png');
+  // 位置：默认光标左上角（左侧/上侧留 18 px）
+  const pos1 = await ev(`(()=>{const s=$('stage').getBoundingClientRect(), r=magCv.getBoundingClientRect();
+    return {mx:+(MAG.pt[0]-s.left).toFixed(1), my:+(MAG.pt[1]-s.top).toFixed(1),
+            lx:+(r.left-s.left).toFixed(1), ly:+(r.top-s.top).toFixed(1), w:magCv.clientWidth};})()`);
+  console.log('中途悬停位置 →', JSON.stringify(pos1),
+    '左上角?', Math.abs(pos1.lx - (pos1.mx - 240 - 18)) < 1.5 && Math.abs(pos1.ly - (pos1.my - 240 - 18)) < 1.5);
+  // 靠近画面左上角：应翻到光标右下
+  await hover(rect.l + 12, rect.t + 12); await sleep(400);
+  const pos2 = await ev(`(()=>{const s=$('stage').getBoundingClientRect(), r=magCv.getBoundingClientRect();
+    return {mx:+(MAG.pt[0]-s.left).toFixed(1), my:+(MAG.pt[1]-s.top).toFixed(1),
+            lx:+(r.left-s.left).toFixed(1), ly:+(r.top-s.top).toFixed(1)};})()`);
+  console.log('贴左上角 →', JSON.stringify(pos2),
+    '翻到右下?', Math.abs(pos2.lx - (pos2.mx + 18)) < 1.5 && Math.abs(pos2.ly - (pos2.my + 18)) < 1.5);
+
+  // 球场标定的放大镜也要在左上角
+  await ev(`$('roiChk').checked=true; const c=$('courtShowChk'); if(c) c.checked=true; roiLayout();
+           $('courtEditBtn').click(); 1`);
+  await sleep(400);
+  await hover(rect.l + rect.w * 0.5, rect.t + rect.h * 0.5); await sleep(500);
+  const pos3 = await ev(`(()=>{const s=$('stage').getBoundingClientRect(), r=loupeCv.getBoundingClientRect();
+    return {show:loupeCv.style.display, mx:+(${rect.l + rect.w * 0.5}-s.left).toFixed(1),
+            my:+(${rect.t + rect.h * 0.5}-s.top).toFixed(1),
+            lx:+(r.left-s.left).toFixed(1), ly:+(r.top-s.top).toFixed(1), w:loupeCv.clientWidth};})()`);
+  console.log('球场放大镜 →', JSON.stringify(pos3),
+    '左上角?', Math.abs(pos3.lx - (pos3.mx - (pos3.w || 190) - 18)) < 1.5 &&
+              Math.abs(pos3.ly - (pos3.my - (pos3.w || 190) - 18)) < 1.5);
+  await shot('sig/court_loupe_pos.png');
+  await ev(`$('courtEditBtn').click(); 1`); await sleep(200);
 
   // 在 debug 叠加层上画一个黄色方块，验证「放大镜会把叠加层一起放大」
   await ev(`(()=>{const r=video.getBoundingClientRect(), s=$('stage').getBoundingClientRect(), dpr=devicePixelRatio||1;

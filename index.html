@@ -3335,13 +3335,21 @@ function drawLoupe(clientX, clientY){
   loupeCtx.font = '12px "Segoe UI",sans-serif';
   loupeCtx.fillStyle = 'rgba(255,255,255,.8)';
   loupeCtx.fillText(Math.round(size / sw * 100) / 100 + '×', 6, size - 7);
-  const s = $('stage').getBoundingClientRect();
-  let lx = clientX - s.left + 18, ly = clientY - s.top + 18;
-  if (lx + size > s.width) lx = clientX - s.left - size - 18;
-  if (ly + size > s.height) ly = clientY - s.top - size - 18;
-  loupeCv.style.left = Math.max(0, lx) + 'px';
-  loupeCv.style.top = Math.max(0, ly) + 'px';
+  placeLoupe(loupeCv, clientX, clientY, size);
   loupeCv.style.display = 'block';
+}
+/* 放大窗位置：默认放在光标「左上角」（不挡视线）；左上角放不下（超出画面区）就翻到右下角，
+   最后再按画面区边界兜一下，保证整块都看得见。球场标定的放大镜和 debug 放大镜共用。 */
+function placeLoupe(el, clientX, clientY, size){
+  const s = $('stage').getBoundingClientRect();
+  const cx = clientX - s.left, cy = clientY - s.top;
+  let lx = cx - size - 18, ly = cy - size - 18;
+  if (lx < 0) lx = cx + 18;
+  if (ly < 0) ly = cy + 18;
+  if (lx + size > s.width) lx = Math.max(0, s.width - size);
+  if (ly + size > s.height) ly = Math.max(0, s.height - size);
+  el.style.left = Math.max(0, lx) + 'px';
+  el.style.top = Math.max(0, ly) + 'px';
 }
 /* ---------- debug「放大镜」 ----------
    勾上后用鼠标在播放画面上悬停，光标旁出现一块局部放大图（和球场标定里的放大镜同一个思路）：
@@ -3400,12 +3408,7 @@ function drawMag(clientX, clientY){
   magCtx.font = '12px "Segoe UI",sans-serif';
   magCtx.fillStyle = 'rgba(255,255,255,.85)';
   magCtx.fillText((Math.round(realZoom * 10) / 10) + '×', 6, size - 7);
-  const s = $('stage').getBoundingClientRect();
-  let lx = clientX - s.left + 18, ly = clientY - s.top + 18;
-  if (lx + size > s.width) lx = clientX - s.left - size - 18;
-  if (ly + size > s.height) ly = clientY - s.top - size - 18;
-  magCv.style.left = Math.max(0, lx) + 'px';
-  magCv.style.top = Math.max(0, ly) + 'px';
+  placeLoupe(magCv, clientX, clientY, size);
   magCv.style.display = 'block';
 }
 /* 勾选 / 倍率：记住选择，改完立刻按上一次的悬停位置重画 */
