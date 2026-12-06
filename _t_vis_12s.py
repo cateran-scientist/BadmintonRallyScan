@@ -206,8 +206,23 @@ def main():
     p0 = ((fx0 - ax1) * Z2, (fy0 - ay1) * Z2)
     p1 = ((fx1 - ax1) * Z2, (fy1 - ay1) * Z2)
     di.line([p0[0], p0[1], p1[0], p1[1]], fill=C_A, width=2)
-    di.text((10, ins.height - 26), '两帧脚点相距 1.33 px（640 口径）= 原片 4 px',
-            font=font(16), fill=C_A)
+    # 参照物：白框边长 = 页面 640 画布上的 1 个像素（= 原片 3 px = 此图 3*Z2 px）
+    u = 3 * Z2
+    bx, by = ins.width - u - 170, 30
+    di.rectangle([bx, by, bx + u, by + u], outline=(255, 255, 255), width=2)
+    cap = '白框边长 = 1 px（页面口径）'
+    f14 = font(14)
+    bb = di.textbbox((0, 0), cap, font=f14)
+    di.rectangle([bx - 5, by + u + 4, bx + bb[2] + 5, by + u + bb[3] + 8], fill=(0, 0, 0))
+    di.text((bx, by + u + 5), cap, font=f14, fill=(255, 255, 255))
+    # 底部说明加深色底，避免压在白色球鞋上看不清
+    for k, (txt, fs, col) in enumerate((('两圈相距 1.33 px = 原片 4 px = 上图 32 px', 16, C_A),
+                                        ('（放大 8 倍看着远，其实只差 1 个多像素）', 15, (200, 200, 200)))):
+        fk = font(fs)
+        bb = di.textbbox((0, 0), txt, font=fk)
+        y = ins.height - 52 + k * 24
+        di.rectangle([6, y - 2, 6 + bb[2] + 8, y + bb[3] + 4], fill=(0, 0, 0))
+        di.text((10, y), txt, font=fk, fill=col)
     di.text((8, 6), '脚部放大 8 倍：两帧脚点位置', font=font(17), fill=(240, 240, 240))
 
     top = headered(crop, '同一底图（12.200 s）叠加两帧骨架',
