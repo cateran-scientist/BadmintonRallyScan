@@ -1,4 +1,25 @@
+// 自动生成：从 index.html 原样抽取（_t_extract_js.py），不要手改
 const FOOT_K = 0.46;
+const OCC_CONT = 0.20;
+
+const KF_F = [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]];
+const KF_FT = [[1, 0, 0], [1, 1, 0], [0.5, 1, 1]];
+const KF_Q = (() => {
+  const q = 1e-7;
+  return [[q / 20, q / 8, q / 6], [q / 8, q / 3, q / 2], [q / 6, q / 2, q]];
+})();
+const KF_R = 0.12 * 0.12;
+const KF_VMAX = 12 / 30, KF_AMAX = 5.5 / (30 * 30);
+function mat3mul(A, B){
+  const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++){
+    let s = 0;
+    for (let k = 0; k < 3; k++) s += A[i][k] * B[k][j];
+    C[i][j] = s;
+  }
+  return C;
+}
+
 function footPtOf(p){
   let b = null, kp = null;
   if (Array.isArray(p)){
@@ -20,68 +41,37 @@ function footPtOf(p){
     }
     if (n >= 2) tx = sum / n;
   }
-  const ys = [];
+  /* v3 口径（《人形检测任务书》§27，用户 2026-12-06 20:14 口述）：
+     a = 两脚踝高度差的一半；M = 躯干中心到框底的垂足；
+     脚点 = M 上方距离 a 的点 = (躯干 x, 框底 y − a)。
+     退化（没找到脚踝 / 两踝重合）→ 脚点即 M。膝不参与。 */
+  let a = 0;
   if (kp){
-    for (const [ai, ki] of [[15, 14], [16, 13]]){
-      const a = kp[ai], k = kp[ki];
-      if (!a || !k || a[2] < 0.2 || k[2] < 0.2) continue;
-      if (!(a[1] > k[1])) continue;
-      ys.push(a[1] + FOOT_K * (a[1] - k[1]));
-    }
+    const al = kp[15], ar = kp[16];
+    if (al && ar && al[2] >= 0.2 && ar[2] >= 0.2) a = Math.abs(al[1] - ar[1]) / 2;
   }
-  const ty = ys.length === 2 ? (ys[0] + ys[1]) / 2
-           : ys.length === 1 ? ys[0]
-           : b[3];
+  const ty = b[3] - a;
   return [tx, ty];
 }
-/* 数据不完整时的退化：帧数组的脚点，失败就退回「框底中点」，保证绘制不中断 */
+
 function footOfOrBottom(p){
   const q = footPtOf(p);
   if (q) return q;
   return [(p[0] + p[2]) / 2, p[3]];
 }
-function inv3(H){
-  const a = H[0][0], b = H[0][1], c = H[0][2], d = H[1][0], e = H[1][1],
-        f = H[1][2], g = H[2][0], h = H[2][1], i = H[2][2];
-  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
-  const det = a * A + b * B + c * C;
-  if (Math.abs(det) < 1e-12) return null;
-  const id = 1 / det;
-  return [[A * id, -(b * i - c * h) * id, (b * f - c * e) * id],
-          [B * id, (a * i - c * g) * id, -(a * f - c * d) * id],
-          [C * id, -(a * h - b * g) * id, (a * e - b * d) * id]];
-}
-const TRACK_COLORS = ['#22d3ee', '#60a5fa', '#a3e635', '#fbbf24', '#f472b6',
-                      '#c084fc', '#34d399', '#fb923c', '#e879f9', '#38bdf8'];
-/* 常加速度卡尔曼：状态为 [位置, 速度, 加速度]，单位分别是 m、m/帧、m/帧²。
-   物理约束：速度 ≤12 m/s，加速度 ≤5.5 m/s²。 */
-const KF_F = [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]];
-const KF_FT = [[1, 0, 0], [1, 1, 0], [0.5, 1, 1]];
-const KF_Q = (() => {
-  const q = 1e-7;
-  return [[q / 20, q / 8, q / 6], [q / 8, q / 3, q / 2], [q / 6, q / 2, q]];
-})();
-const KF_R = 0.12 * 0.12;
-const KF_VMAX = 12 / 30, KF_AMAX = 5.5 / (30 * 30);
-function mat3mul(A, B){
-  const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++){
-    let s = 0;
-    for (let k = 0; k < 3; k++) s += A[i][k] * B[k][j];
-    C[i][j] = s;
-  }
-  return C;
-}
+
 function kfClampAxis(kf, ax){
   if (kf.v[ax] > KF_VMAX) kf.v[ax] = KF_VMAX;
   else if (kf.v[ax] < -KF_VMAX) kf.v[ax] = -KF_VMAX;
   if (kf.a[ax] > KF_AMAX) kf.a[ax] = KF_AMAX;
   else if (kf.a[ax] < -KF_AMAX) kf.a[ax] = -KF_AMAX;
 }
+
 function kfNew(x, y){
   const P = () => [[0.01, 0, 0], [0, 0.04, 0], [0, 0, 0.0001]];
   return {p: [x, y], v: [0, 0], a: [0, 0], P: [P(), P()]};
 }
+
 function kfPredict(kf){
   for (let ax = 0; ax < 2; ax++){
     kf.p[ax] += kf.v[ax] + 0.5 * kf.a[ax];
@@ -92,6 +82,7 @@ function kfPredict(kf){
     kfClampAxis(kf, ax);
   }
 }
+
 function kfInnovate(kf, z){
   const y = [z[0] - kf.p[0], z[1] - kf.p[1]];
   const S = [kf.P[0][0][0] + KF_R, kf.P[1][0][0] + KF_R];
@@ -99,6 +90,7 @@ function kfInnovate(kf, z){
              y[1] * y[1] / Math.max(1e-9, S[1]);
   return [y, S, d2];
 }
+
 function kfUpdate(kf, y, S){
   for (let ax = 0; ax < 2; ax++){
     const P = kf.P[ax];
@@ -111,6 +103,7 @@ function kfUpdate(kf, y, S){
     kfClampAxis(kf, ax);
   }
 }
+
 function hungarian(cost){
   /* 方阵最小代价分配；返回 assign[row] = col。用于匈牙利匹配。 */
   const n = cost.length;
@@ -143,18 +136,7 @@ function hungarian(cost){
   for (let j = 1; j <= n; j++) if (p[j] > 0) ans[p[j] - 1] = j - 1;
   return ans;
 }
-function courtTrackerHi(){
-  let z = null;
-  try{ z = courtZones(); }catch(_){ z = null; }
-  if (!z) return null;
-  const Hg = homographyFromCourt(z);
-  return Hg ? inv3(Hg) : null;
-}
-/* 遮挡判据：一条断轨轨迹「最后一次被看到的框」当前被占了多大比例。
-   用图像包含度而不是地面距离 —— 一人在网前、一人在底线，地面相距 5.8 m，
-   透视压缩后框却叠在一起；拿地面距离判遮挡必然判错（170 s 实测：真遮挡 5.8 m、
-   地面最近的 3.1 m 那人图像上根本没挨着）。 */
-const OCC_CONT = 0.20;
+
 function boxContRatio(a, b){
   if (!a || !b) return 0;
   const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
@@ -163,8 +145,7 @@ function boxContRatio(a, b){
   const ar = (a[2] - a[0]) * (a[3] - a[1]);
   return ar > 1e-9 ? (w * h) / ar : 0;
 }
-/* 通用脚点追踪：rows = [[t, [检测...]], ...]，measureOf(检测) 返回
-   {f:[球场米制x,y], w, h, ix:图像归一化脚点x, iy:图像归一化脚点y, box:图像归一化框}。 */
+
 function trackRows(rows, measureOf){
   const MAX_STEP = 0.40, MAX_GAP = 8, MAX_GAP_OCC = 30;
   const active = [];
@@ -253,4 +234,4 @@ function trackRows(rows, measureOf){
   return {tracks: out, foot};
 }
 
-module.exports = {trackRows, footPtOf, footOfOrBottom};
+module.exports = {footPtOf, footOfOrBottom, kfClampAxis, kfNew, kfPredict, kfInnovate, kfUpdate, hungarian, boxContRatio, trackRows};
