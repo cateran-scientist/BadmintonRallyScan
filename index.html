@@ -412,7 +412,10 @@
       <div class="grp">
         <div class="name">debug</div>
         <div class="row" style="flex-wrap:wrap;gap:4px 8px">
+          <!-- §2026-12-06 下线 YLP640 原始关键点（实验对比只用 +YLP320 / +YLP256）：
+               勾选框与时间轴轨道都撤掉，JS 那套按 i 循环的代码保留，需要时把下面一行取消注释即可
           <label class="chk" title="第二步实验：YLP640 原始关键点"><input type="checkbox" id="dbgPose0"> YLP640</label>
+          -->
           <label class="chk" title="第二步实验：每个框都用 YLP320 重算"><input type="checkbox" id="dbgPose1"> +YLP320</label>
           <label class="chk" title="第二步实验：每个框都用 YLP256 重算"><input type="checkbox" id="dbgPose2"> +YLP256</label>
         </div>
@@ -524,6 +527,9 @@ const D = {
   gdiff: [],                 // 俯视灰度差分 [[时间, 0~1], ...]（发球检测用）
   gpeople: [],               // 人形检测 [[时间, [[x1,y1,x2,y2,概率], ...]], ...]
   gpeopleRaw: [],            // 服务端第一步原始人形数据（第二步精修会覆盖 gpeople）
+  gtracks: null,             // 脚点追踪（按 ID 居中平滑后，画面轨迹用这份）
+  gtracksRaw: null,          // 同上的原始值（未平滑，debug / 落盘用，不覆盖）
+  gfoot: [],                 // 每帧脚点超限统计 [时间, 最大步长, 超限数]
   pexp: null,                // 10s 姿态实验数据（pose_exp_results.json）
   vtracks: null,             // 姿态实验各变体的脚点追踪缓存 {key: {tracks, foot}}
   gonsets: [],               // 场地活动发球：[[时间, 分数, 活动强度], ...]
@@ -2081,9 +2087,68 @@ function trackRows(rows, measureOf){
   }
   return {tracks: out, foot};
 }
+/* ---------- 脚点平滑（按追踪器 ID 分组，居中三角加权） ----------
+   窗口 2K+1 = 7 点（K=3，±3 帧 = ±100 ms @30fps）。
+   为什么用 7 点：文献默认值就是 fps/10 取奇数（animovement），生物力学滤波窗 0.11 s
+   也折算到 3–7 点；30 帧（1 s）窗口在文献里是给「动作识别分类」用的，不是轨迹平滑。
+   为什么按 ID 不按框邻近：遮挡/换人时 ID 不变，历史仍是同一个人，不会把别人的脚点
+   平均进来（任务书 §23.9）。中间断帧不跨过去取，权重自然减少，等价于窗口缩小。 */
+const FOOT_SMOOTH_K = 3;
+function smoothTracksById(tracks, K){
+  if (!tracks || !tracks.length || !(K > 0)) return tracks;
+  const WT = [];
+  for (let k = -K; k <= K; k++) WT.push(K + 1 - Math.abs(k));
+  const byId = new Map();                    // id -> Map(帧号 -> [x, y])
+  for (let i = 0; i < tracks.length; i++){
+    for (const e of (tracks[i][1] || [])){
+      let m = byId.get(e[0]);
+      if (!m){ m = new Map(); byId.set(e[0], m); }
+      m.set(i, [e[1], e[2]]);
+    }
+  }
+  const out = tracks.map(r => [r[0], (r[1] || []).map(e => e.slice())]);
+  for (const [id, m] of byId){
+    for (const i of m.keys()){
+      let sx = 0, sy = 0, sw = 0;
+      for (let k = -K; k <= K; k++){
+        const q = m.get(i + k);
+        if (!q) continue;
+        const w = WT[k + K];
+        sx += q[0] * w; sy += q[1] * w; sw += w;
+      }
+      if (sw <= 0) continue;
+      for (const e of out[i][1]){
+        if (e[0] === id){ e[1] = sx / sw; e[2] = sy / sw; break; }
+      }
+    }
+  }
+  return out;
+}
+/* 把「原始 + 修正」两份脚点存到服务端（sig/footfix_<hash>.json），供 debug 对比。
+   原始值不覆盖、不删除；同一份结果不重复发。 */
+let _footFixKey = '';
+function saveFootFix(){
+  if (!D.path || !D.gtracksRaw || !D.gtracksRaw.length) return;
+  const raw = D.gtracksRaw, fix = D.gtracks || [];
+  const rows = raw.map((r, i) => {
+    const fm = new Map(((fix[i] && fix[i][1]) || []).map(e => [e[0], e]));
+    return [r[0], (r[1] || []).map(e => {
+      const f = fm.get(e[0]);
+      return f ? [e[0], e[1], e[2], f[1], f[2]] : [e[0], e[1], e[2], e[1], e[2]];
+    })];
+  });
+  const n = rows.reduce((a, r) => a + (r[1] || []).length, 0);
+  const key = D.path + '|' + rows.length + '|' + n + '|' + FOOT_SMOOTH_K;
+  if (key === _footFixKey) return;
+  _footFixKey = key;
+  fetch(apiUrl('/api/footfix'), {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({path: D.path, k: FOOT_SMOOTH_K, fps: 30, rows}),
+  }).catch(() => { _footFixKey = ''; });
+}
 function ensurePeopleTracks(){
   if (D.gtracks && !D.gtracksDirty) return;
-  D.gtracks = []; D.gfoot = []; D.gtracksDirty = false;
+  D.gtracks = []; D.gtracksRaw = []; D.gfoot = []; D.gtracksDirty = false;
   const rows = D.gpeople || [];
   if (!rows.length) return;
   const Hi = courtTrackerHi(); if (!Hi) return;
@@ -2098,7 +2163,10 @@ function ensurePeopleTracks(){
             box: [p[0], p[1], p[2], p[3]]};
   };
   const r = trackRows(rows, measure);
-  D.gtracks = r.tracks; D.gfoot = r.foot;
+  D.gtracksRaw = r.tracks;                          // 原始脚点：debug / 落盘，不改
+  D.gtracks = smoothTracksById(r.tracks, FOOT_SMOOTH_K);   // 画面上用修正值
+  D.gfoot = r.foot;
+  saveFootFix();
 }
 /* 第二步实验变体的脚点追踪：每个变体各算一套，互不混用（脚点口径同 footPtOf）。 */
 function ensureVariantTracks(key){
@@ -2248,7 +2316,7 @@ function drawPoseExp(w, h){
     const vol = zones ? courtVolume(zones) : null;
     ground = vol ? vol.ground : null;
   }catch(e){ ground = null; }
-  for (let i = 0; i < POSE_META.length; i++){
+  for (const i of POSE_ON){
     if (!DBG.pose[i]) continue;
     const m = POSE_META[i];
     const row = poseRowAt(D.pexp.people[m.key], t);
@@ -2344,6 +2412,7 @@ function ensurePoseWrist(){
   D.pexpWrist = {};
   const fps = D.pexp.fps || 30;
   for (const m of POSE_META){
+    if (m.off) continue;   // 已下线的变体不参与腕速计算
     const rows = D.pexp.people[m.key] || [];
     const sig = [];
     for (let i = 0; i < rows.length; i++){
@@ -2832,7 +2901,7 @@ function drawDbgLegend(w, h){
   const rows = [];
   if (DBG.diff) rows.push(['#1d4ed8', '地面活动（帧差）：深蓝色 = 变化面积']);
   if (DBG.flow) rows.push(['#a855f7', '地面活动（位移）：紫色 = group 轮廓与位移方向']);
-  for (let i = 0; i < POSE_META.length; i++){
+  for (const i of POSE_ON){
     if (DBG.pose[i]) rows.push([POSE_META[i].color, POSE_META[i].label + '：第二步实验骨架/框/脚点']);
   }
   if (!rows.length) return;
@@ -3436,10 +3505,15 @@ if (_csc){
 // debug 叠加层各自独立：人形检测 / 地面活动（帧差）/ 地面活动（位移）/ 5 种姿态实验
 const POSE_META = [
   // lane：时间轴左侧标签（PADL=78px 宽，写全称会被裁掉，所以只用短名）
-  {key: 'ylp640', label: '人形YLP640', lane: 'YLP640', short: '640', color: '#ff9f43'},
+  // off: true = 不再显示勾选框、不画时间轴轨道、不做任何计算（腕速/追踪）。
+  //   §2026-12-06 用户要求下线 YLP640 原始关键点（与 +YLP320 / +YLP256 对比用不上它）；
+  //   条目和下面的绘图代码全部保留，把 off 改成 false 就恢复。
+  {key: 'ylp640', label: '人形YLP640', lane: 'YLP640', short: '640', color: '#ff9f43', off: true},
   {key: 'ylp640_320', label: '人形YLP640+YLP320', lane: '+YLP320', short: '320', color: '#22d3ee'},
   {key: 'ylp640_256', label: '人形YLP640+YLP256', lane: '+YLP256', short: '256', color: '#60a5fa'},
 ];
+// 实际启用的姿态实验变体下标（geom 画几条轨道、哪几个叠加层、算哪几份腕速都看它）
+const POSE_ON = POSE_META.map((m, i) => i).filter(i => !POSE_META[i].off);
 const DBG = { diff: false, flow: false, vhit: false, pose: [false, false, false] };
 function dbgAny(){ return DBG.diff || DBG.flow || DBG.pose.some(Boolean); }
 function saveDbg(){
@@ -3467,8 +3541,9 @@ for (const [key, id] of [['diff', 'dbgDiffChk'], ['flow', 'dbgFlowChk']]){
   };
 }
 for (let i = 0; i < 3; i++){
+  // 已下线的变体没有勾选框 → el 为 null，DBG.pose[i] 保持 false（localStorage 里的旧勾选也一并作废）
   const el = $('dbgPose' + i);
-  if (!el) continue;
+  if (!el) { if (POSE_META[i] && POSE_META[i].off) DBG.pose[i] = false; continue; }
   try{
     const o = JSON.parse(localStorage.getItem('tl.dbg') || '{}');
     DBG.pose[i] = !!(o.pose && o.pose[i]);
@@ -4668,7 +4743,8 @@ $('clearAutoBtn').onclick = async () => {
     _g10 = null;
     D.gpeople = [];
     D.gpeopleRaw = [];
-    D.gtracks = null; D.gtracksDirty = true; D.gfoot = [];
+    D.gtracks = null; D.gtracksRaw = null; D.gtracksDirty = true; D.gfoot = [];
+    _footFixKey = '';        // 清完允许再存一次（服务端那份已挪成 .bak）
     D.vtracks = null;
     D.groundStats = {}; D.groundHint = '';
     D.specImg = null; D.specCols = 0; D.specDur = 0;
@@ -5224,8 +5300,10 @@ const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
 
 /* 轨道几何：人标轨道在最上端、高度加倍（勾选「人标」时显示）；
    「机标」轨道紧跟其后，同样高度加倍：上半部发球画/死球画，下半部击球声。
-   §2026-12-06：3 条 YLP 实验轨道高度加倍（16→32），声音频谱高度减半（120→60）；
-   频谱是最后一条轨道，画布高度按几何收紧（见 fitCanvas），频谱直接贴住窗口底部。 */
+   §2026-12-06：YLP 实验轨道高度加倍（16→32），声音频谱高度减半（120→60）；
+   频谱是最后一条轨道，画布高度按几何收紧（见 fitCanvas），频谱直接贴住窗口底部。
+   §2026-12-06：YLP640 原始关键点下线 → px 轨道只剩 POSE_ON 里启用的变体（+YLP320 / +YLP256），
+   轨道对象带上 idx 指回 POSE_META 下标，绘图仍按老代码走。 */
 function geom(){
   const gap = 4;
   let y = 10;
@@ -5233,7 +5311,7 @@ function geom(){
   if (D.showMan){ g.man = {y, h: 32}; y += 32 + gap; }
   g.mix = {y, h: 32}; y += 32 + gap;
   g.px = [];
-  for (let i = 0; i < 3; i++){ g.px.push({y, h: 32}); y += 32 + gap; }
+  for (const i of POSE_ON){ g.px.push({y, h: 32, idx: i}); y += 32 + gap; }
   g.gdiff = {y, h: 16}; y += 16 + gap;
   g.gflow = {y, h: 16}; y += 16 + gap;
   g.spec = {y, h: 60}; y += 60 + 4;
@@ -5847,10 +5925,11 @@ function draw(){
      D.ahitsConf, (D.ahitsConf || []).length,
      D.det && D.det.live, D.det && D.det.running], () => drawMixLane(G.mix));
 
-  for (let i = 0; i < 3; i++){
-    laneCached('px' + i, G.px[i],
+  for (const lane of G.px){
+    const i = lane.idx;
+    laneCached('px' + i, lane,
       [i, D.view0, D.span, D.duration, D.pexp, D.pexpWrist, D.vtracks],
-      () => drawPoseExpLane(G.px[i], i));
+      () => drawPoseExpLane(lane, i));
   }
   laneCached('gdiff', G.gdiff,
     [D.view0, D.span, D.duration, D.gdiff, (D.gdiff || []).length],

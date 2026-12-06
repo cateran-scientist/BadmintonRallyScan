@@ -871,6 +871,14 @@ def load_signal_track(path):
         return {'hits': [], 'motion': [], 'saved': ''}
 
 
+# ---------------- 脚点修正结果（按追踪器 ID 居中平滑） ----------------
+# 原始脚点仍然由 _foot_point() 算、存在 sig/pose_*.json 的 foot 字段，不动它。
+# 这里另存一份前端追踪 + 平滑后的值，方便 debug 时逐帧对比「原始 vs 修正」。
+def footfix_file(path):
+    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    return os.path.join(SIGNAL_DIR, 'footfix_%s.json' % key)
+
+
 def merge_signal_track(path, hits, motion, ranges, motion_ranges=None):
     """把本次检测采到的信号并进缓存：只替换 ranges 覆盖到的时间段，其余保留。
 
@@ -2015,6 +2023,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_ground(q)
         if u.path == '/api/pose_exp':
             return self.api_pose_exp(q)
+        if u.path == '/api/footfix':
+            return self.api_footfix(q)
         if u.path == '/api/people/rescan/status':
             return self.api_people_rescan_status(q)
         if u.path == '/api/people':
@@ -2088,6 +2098,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == '/api/people_frame':
             return self.api_people_frame(q)
         b = self._body()
+        if u.path == '/api/footfix':
+            return self.api_footfix(None, b)
         if u.path == '/api/open':
             return self.api_open(b)
         if u.path == '/api/state':
@@ -2342,6 +2354,48 @@ class Handler(BaseHTTPRequestHandler):
         if not j['n_pt']:
             j['hint'] = '还没有场地活动数据：开始机标扫描后会自动生成'
         return self._json(j)
+
+    def api_footfix(self, q=None, body=None):
+        """脚点修正结果的存取（前端按追踪器 ID 居中平滑后的值）。
+
+        GET  ?path=...  读回上次存的修正结果（没有就返回 ok=False，不报错）
+        POST {path, k, fps, rows}  覆盖写；rows = [[t, [[id, x0, y0, x1, y1], ...]], ...]
+             x0/y0 = 原始脚点（前端 measure 出来的），x1/y1 = 修正脚点（归一化坐标）。
+
+        原始脚点在后端 sig/pose_*.json 的 foot 字段，这里**只增不改**。
+        """
+        if self.command == 'GET':
+            path = (q.get('path') or [''])[0] if q else ''
+            if not path:
+                return self._json({'ok': False, 'error': 'missing path'})
+            try:
+                with open(footfix_file(path), encoding='utf-8') as f:
+                    j = json.load(f)
+                j['ok'] = True
+                return self._json(j)
+            except Exception:
+                return self._json({'ok': False, 'error': 'no footfix cache'})
+        body = body if body is not None else (self._body() or {})
+        path = body.get('path') or ''
+        rows = body.get('rows') or []
+        if not path or not rows:
+            return self._json({'ok': False, 'error': 'missing path/rows'})
+        try:
+            os.makedirs(SIGNAL_DIR, exist_ok=True)
+            rec = {'path': path,
+                   'k': int(body.get('k') or 3),
+                   'fps': float(body.get('fps') or 30),
+                   'saved': time.strftime('%Y-%m-%d %H:%M:%S'),
+                   'rows': rows}
+            fn = footfix_file(path)
+            tmp = fn + '.part'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(rec, f, ensure_ascii=False, separators=(',', ':'))
+            os.replace(tmp, fn)
+            return self._json({'ok': True, 'file': os.path.basename(fn),
+                               'frames': len(rows)})
+        except Exception as e:
+            return self._json({'ok': False, 'error': str(e)})
 
     def api_pose_exp(self, q=None):
         """10s 姿态算法对比实验数据（由 pose_exp.py 生成）。"""
@@ -2699,6 +2753,9 @@ class Handler(BaseHTTPRequestHandler):
         spbak = clear_cache_file(spec_png(path))
         spmbak = clear_cache_file(spec_meta(path))
         spcbak = clear_cache_file(spec_cols_file(path))
+        # 修正脚点（前端按 ID 平滑后的值，sig/footfix_<key>.json）同样是机标产物，
+        # 不清的话「清除」之后文件还在，下次打开又被读回来，跟界面不一致。
+        ffbak = clear_cache_file(footfix_file(path))
         with SPEC_LOCK:
             SPEC_MEM.pop(key_of(path), None)
         with STATE_LOCK:
@@ -2720,7 +2777,7 @@ class Handler(BaseHTTPRequestHandler):
                            'vhit_backup': vbak, 'ground_backup': gbak,
                            'signal_backup': sbak,
                            'spec_backup': spbak, 'spec_meta_backup': spmbak,
-                           'spec_cols_backup': spcbak})
+                           'spec_cols_backup': spcbak, 'footfix_backup': ffbak})
 
     def api_manual(self, b):
         path = self._b_path(b)
