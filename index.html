@@ -310,6 +310,7 @@
             <span id="speedLabel">1×</span>
           </button>
           <div class="vb-pop speedpop">
+            <button type="button" data-rate="1fps" title="每秒只推进一帧（无声），用于逐帧核对击球点">1fps</button>
             <button type="button" data-rate="0.25">0.25×</button>
             <button type="button" data-rate="0.5">0.5×</button>
             <button type="button" data-rate="0.75">0.75×</button>
@@ -486,6 +487,8 @@ let slowAudActive = false, slowAudUrl = '', slowAudTimer = null;
 const D = {
   path: null, name: '', duration: 0, token: null, proxyToken: null,
   fps: 30, rate: 1,
+  fpsMode: false,     // 速度档「1fps」：不是倍速，而是每秒推进一帧（见 setFpsMode）
+  fpsPlay: false,     // 1fps 模式下是否正在推进（视频元素本身是暂停的）
   manual: [], auto: [], manEvents: [], showMan: false,
   view0: 0, span: 600,
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
@@ -749,7 +752,8 @@ function ensurePlayheadVisible(){
 
 /* 播放/暂停图标切换 */
 function syncPlayBtn(){
-  const paused = video.paused;
+  // 1fps 模式下视频元素本身是暂停的，按钮要跟「是否在逐帧推进」走
+  const paused = D.fpsMode ? !D.fpsPlay : video.paused;
   $('playIcon').style.display = paused ? 'block' : 'none';
   $('pauseIcon').style.display = paused ? 'none' : 'block';
   $('playBtn').title = (paused ? '播放' : '暂停') + ' (空格)';
@@ -782,12 +786,15 @@ function beginOverlayPlayback(){
 /* 空格 / 点击画面：只做播放、暂停，绝不改变当前列表（规则里唯一会改变列表的
    是「点击播放窗口下方 overlay 的播放键」这个动作本身）。 */
 function togglePlay(){
+  // 1fps：不用 video.play()（那会按倍速跑），开关逐帧定时器
+  if (D.fpsMode){ fpsToggle(); return; }
   if (video.paused) video.play().catch(() => {});
   else video.pause();
 }
 /* overlay 播放键：开始播放时按「回合 / 长回合」复选框确定当前列表，
    再把原当前视频与原进度尽量映射过去；暂停时只暂停，不改变列表。 */
 function overlayPlayToggle(){
+  if (D.fpsMode){ fpsToggle(); return; }
   if (video.paused){
     beginOverlayPlayback();
     video.play().catch(() => {});
@@ -1042,6 +1049,7 @@ function smoothDisable(){
 /* 速度档位：与弹出菜单一致，+/- 在这个序列里前后跳一档 */
 const RATES = [0.25, 0.5, 0.75, 1, 1.5, 2, 4, 8];
 function setRate(rate){
+  fpsModeExit();                       // 选任何倍速都退出「1fps 逐帧」
   D.rate = rate;
   video.playbackRate = rate;
   try{ localStorage.setItem('tl.rate', String(rate)); }catch(_){}
@@ -1058,6 +1066,57 @@ function setRate(rate){
   // 0.25×：勾选保音高时后台生成/使用慢放音轨；未勾选就用视频自带声音（连贯但降调）
   if (rate === SLOW_RATE && pp && slowAudioSupported()) ensureSlowAudio();
   else stopSlowAudio();
+}
+
+/* ---------- 1fps 逐帧播放 ----------
+   浏览器把 playbackRate 钳在 [0.0625, 16]（Chrome）/ [0.25, 5]（Firefox），
+   30 fps 视频的「1 帧/秒」= 0.033× 根本到不了（会被钳到约 2 帧/秒）。
+   所以 1fps 不是一个倍速档：视频保持暂停，用 1 秒的定时器按帧号推进
+   currentTime，每秒只显示一帧、没有声音。 */
+const FPS_MODE_PERIOD = 1000;          // 每秒推进一帧
+let fpsTimer = null;
+function fpsModeTick(){
+  const fps = Math.max(1, D.fps || 30);
+  const dur = D.duration || video.duration || 0;
+  const f = Math.round((video.currentTime || 0) * fps);
+  const next = (f + 1) / fps;
+  if (!(next < dur - 1e-3)){ fpsModeStopTimer(); return; }   // 到片尾就停
+  video.currentTime = next;
+}
+function fpsModeStopTimer(){
+  if (fpsTimer){ clearInterval(fpsTimer); fpsTimer = null; }
+  D.fpsPlay = false;
+  syncPlayBtn();
+}
+function fpsModeExit(){
+  if (!D.fpsMode) return;
+  fpsModeStopTimer();
+  D.fpsMode = false;
+}
+function fpsModeStartTimer(){
+  if (!D.fpsMode) return;
+  if (fpsTimer) clearInterval(fpsTimer);
+  D.fpsPlay = true;
+  fpsTimer = setInterval(fpsModeTick, FPS_MODE_PERIOD);
+  syncPlayBtn();
+}
+function fpsToggle(){
+  if (fpsTimer) fpsModeStopTimer(); else fpsModeStartTimer();
+}
+function setFpsMode(on){
+  if (!on){ if (D.fpsMode) setRate(D.rate || 1); return; }
+  if (!D.path) return toast('先打开视频');
+  fpsModeExit();
+  stopSlowAudio();
+  if (!video.paused) video.pause();      // 正常播放会一直往前跑，先停下
+  smoothDisable();                       // 逐帧看不需要相邻帧交叉淡化
+  D.fpsMode = true;
+  try{ video.playbackRate = 1; }catch(_){}
+  $('speedLabel').textContent = '1fps';
+  document.querySelectorAll('.vb-pop.speedpop button')
+    .forEach(b => b.classList.toggle('on', b.dataset.rate === '1fps'));
+  fpsModeStartTimer();
+  toast('1fps：每秒推进一帧（无声），空格暂停/继续', 2600);
 }
 
 /* ---------- 0.25× 保音高慢放 ----------
@@ -1146,7 +1205,13 @@ video.addEventListener('pause', () => { if (slowAudActive) slowAud.pause(); });
 video.addEventListener('seeked', () => { if (slowAudActive) syncSlowAudio(true); });
 
 function stepRate(dir){
+  if (D.fpsMode){
+    if (dir > 0){ setRate(0.25); toast('速度 0.25×', 900); }
+    else toast('已经是最慢速度 1fps', 1000);
+    return;
+  }
   const cur = video.playbackRate || 1;
+  if (dir < 0 && cur <= RATES[0] + 1e-3){ setFpsMode(true); return; }   // 最慢再往下 = 1fps
   let i = 0, best = Infinity;
   RATES.forEach((r, k) => { const d = Math.abs(r - cur); if (d < best){ best = d; i = k; } });
   const j = Math.max(0, Math.min(RATES.length - 1, i + dir));
@@ -1158,7 +1223,11 @@ function stepRate(dir){
   toast('速度 ' + RATES[j] + '×', 900);
 }
 document.querySelectorAll('.vb-pop.speedpop button').forEach(b => {
-  b.onclick = () => { setRate(+b.dataset.rate); closeVbPops(); };
+  b.onclick = () => {
+    if (b.dataset.rate === '1fps') setFpsMode(true);
+    else setRate(+b.dataset.rate);
+    closeVbPops();
+  };
 });
 /* 「保音高」开关：勾选=保持音高（0.25× 走慢放音轨）；取消=允许降调（视频原声） */
 $('pitchChk').onchange = e => {
@@ -1208,7 +1277,7 @@ video.addEventListener('seeked', () => {
   if (!video.paused){ slowStartLoop(); slowScheduleFrame(); }
 });
 video.addEventListener('loadeddata', () => {
-  if (D.rate < 1) smoothEnable();
+  if (D.rate < 1 && !D.fpsMode) smoothEnable();
 });
 window.addEventListener('resize', () => { if (slow.on) slowLayout(); });
 
@@ -1227,7 +1296,7 @@ function tickPlayhead(){
   const now = performance.now();
   if (now - _lastRaf >= 33){
     _lastRaf = now;
-    if (dragTime != null || !video.paused){
+    if (dragTime != null || !video.paused || D.fpsMode){
       syncTimeBar();
       draw();
     }
@@ -3318,9 +3387,10 @@ if (_csc){
 }
 // debug 叠加层各自独立：人形检测 / 地面活动（帧差）/ 地面活动（位移）/ 5 种姿态实验
 const POSE_META = [
-  {key: 'ylp640', label: '人形YLP640', short: '640', color: '#ff9f43'},
-  {key: 'ylp640_320', label: '人形YLP640+YLP320', short: '320', color: '#22d3ee'},
-  {key: 'ylp640_256', label: '人形YLP640+YLP256', short: '256', color: '#60a5fa'},
+  // lane：时间轴左侧标签（PADL=78px 宽，写全称会被裁掉，所以只用短名）
+  {key: 'ylp640', label: '人形YLP640', lane: 'YLP640', short: '640', color: '#ff9f43'},
+  {key: 'ylp640_320', label: '人形YLP640+YLP320', lane: '+YLP320', short: '320', color: '#22d3ee'},
+  {key: 'ylp640_256', label: '人形YLP640+YLP256', lane: '+YLP256', short: '256', color: '#60a5fa'},
 ];
 const DBG = { diff: false, flow: false, vhit: false, pose: [false, false, false] };
 function dbgAny(){ return DBG.diff || DBG.flow || DBG.pose.some(Boolean); }
@@ -3685,7 +3755,7 @@ function setManMode(on){
   const cb = $('manMode'), wrap = $('manModeWrap');
   if (cb) cb.checked = D.showMan;
   if (wrap) wrap.classList.toggle('on', D.showMan);
-  draw();
+  fitCanvas();                  // 人标轨道出现/消失会改变画布高度（频谱贴底）
 }
 $('manMode').onchange = e => {
   if (e.target.checked && !D.path){ e.target.checked = false; return toast('先打开视频'); }
@@ -5097,7 +5167,9 @@ const xOf = t => PADL + (t - D.view0) / D.span * (W - PADL - PADR);
 const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
 
 /* 轨道几何：人标轨道在最上端、高度加倍（勾选「人标」时显示）；
-   「机标」轨道紧跟其后，同样高度加倍：上半部发球画/死球画，下半部击球声。 */
+   「机标」轨道紧跟其后，同样高度加倍：上半部发球画/死球画，下半部击球声。
+   §2026-12-06：3 条 YLP 实验轨道高度加倍（16→32），声音频谱高度减半（120→60）；
+   频谱是最后一条轨道，画布高度按几何收紧（见 fitCanvas），频谱直接贴住窗口底部。 */
 function geom(){
   const gap = 4;
   let y = 10;
@@ -5105,15 +5177,21 @@ function geom(){
   if (D.showMan){ g.man = {y, h: 32}; y += 32 + gap; }
   g.mix = {y, h: 32}; y += 32 + gap;
   g.px = [];
-  for (let i = 0; i < 3; i++){ g.px.push({y, h: 16}); y += 16 + gap; }
+  for (let i = 0; i < 3; i++){ g.px.push({y, h: 32}); y += 32 + gap; }
   g.gdiff = {y, h: 16}; y += 16 + gap;
   g.gflow = {y, h: 16}; y += 16 + gap;
-  g.spec = {y, h: 120}; y += 120 + 6;
+  g.spec = {y, h: 60}; y += 60 + 4;
   g.axis = y;
   return g;
 }
 
 function fitCanvas(){
+  // 画布高度跟着轨道几何走：频谱是最后一条轨道，下面只留时间刻度那一行（20px），
+  // 不再留几十~一百多像素的空白；切换「人标」轨道时要重新调用一次。
+  const need = Math.round(geom().axis + 20);
+  if (need > 0 && Math.round(parseFloat(cv.style.height) || 0) !== need){
+    cv.style.height = need + 'px';
+  }
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   cv.width = Math.max(1, Math.round(r.width * dpr));
   cv.height = Math.max(1, Math.round(r.height * dpr));
@@ -5471,7 +5549,7 @@ function drawPeopleLane(lane){
 
 function drawPoseExpLane(lane, i){
   const m = POSE_META[i];
-  laneBg(lane, m.label);
+  laneBg(lane, m.lane || m.label);
   if (!D.pexp){ if (!_pexpLoading && !D.pexpFailed) ensurePoseExp(); return; }
   const list = (D.pexp && D.pexp.people) ? (D.pexp.people[m.key] || []) : [];
   if (!list.length){
@@ -5631,9 +5709,11 @@ function drawSpecLane(lane){
   ctx.restore();
   ctx.strokeStyle = 'rgba(0,0,0,.55)';
   ctx.strokeRect(PADL, lane.y, W - PADL - PADR, lane.h);
-  // 纵轴频率刻度（和表格里的频谱图一致：下 0，上 16 kHz；亮度=能量）
+  // 纵轴频率刻度（和表格里的频谱图一致：下 0，上 16 kHz；亮度=能量）。
+  // 轨道矮时（60px）只标 0/8/16 kHz，避免 5 个刻度挤在一起。
   ctx.font = '9px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  for (const khz of [0, 4, 8, 12, 16]){
+  const khzTicks = lane.h >= 90 ? [0, 4, 8, 12, 16] : [0, 8, 16];
+  for (const khz of khzTicks){
     const yy = lane.y + lane.h * (1 - khz / 16);
     const ty = Math.min(lane.y + lane.h - 6, Math.max(lane.y + 6, yy));
     ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(PADL, ty - 6, 22, 12);
@@ -5857,6 +5937,7 @@ function inAnyRally(t, rs){
 }
 function maybeSkipIdle(force){
   if (!D.path || !D.skipIdle) return;
+  if (D.fpsMode) return;                         // 逐帧核对时不跳回合间
   if (!force && video.paused) return;
   if (D.playTo != null) return;                  // 点列表「播完这一回合」时不打扰
   if (Date.now() - D.lastSeekAt < 700) return;   // 刚手动拖过，先顺着用户
@@ -5885,7 +5966,11 @@ function maybeStartBgDetect(){
   reportPlayhead(video.currentTime || 0, true, true);   // resume：解除之前「终止」的禁令
   pollDetect();
 }
-video.addEventListener('play', () => { maybeSkipIdle(true); maybeStartBgDetect(); });
+video.addEventListener('play', () => {
+  // 别的入口（点列表、批量播放）直接 video.play()：退出逐帧，按倍速正常播
+  if (D.fpsMode){ const r = D.rate || 1; fpsModeExit(); setRate(r); }
+  maybeSkipIdle(true); maybeStartBgDetect();
+});
 video.addEventListener('pause', () => {
   // 用户按了暂停：立刻交还画面控制权。
   // 机标照跑，但绝不能继续把播放头往扫描进度上拽（那是劫持播放）。
@@ -5991,7 +6076,8 @@ function saveSoon(force){
     .catch(() => {});
 }
 setInterval(() => saveSoon(), 3000);
-video.addEventListener('seeked', () => { if (!(D.det && D.det.running)) saveSoon(true); });
+/* 1fps 逐帧每秒 seek 一次，不必每次都把播放位置写回服务端 */
+video.addEventListener('seeked', () => { if (!(D.det && D.det.running) && !D.fpsMode) saveSoon(true); });
 window.addEventListener('beforeunload', () => {
   if (!D.path) return;
   saveCurState();
