@@ -2128,23 +2128,27 @@ function smoothTracksById(tracks, K){
    原始值不覆盖、不删除；同一份结果不重复发。 */
 let _footFixKey = '';
 function saveFootFix(){
-  if (!D.path || !D.gtracksRaw || !D.gtracksRaw.length) return;
-  const raw = D.gtracksRaw, fix = D.gtracks || [];
-  const rows = raw.map((r, i) => {
-    const fm = new Map(((fix[i] && fix[i][1]) || []).map(e => [e[0], e]));
-    return [r[0], (r[1] || []).map(e => {
-      const f = fm.get(e[0]);
-      return f ? [e[0], e[1], e[2], f[1], f[2]] : [e[0], e[1], e[2], e[1], e[2]];
-    })];
-  });
-  const n = rows.reduce((a, r) => a + (r[1] || []).length, 0);
-  const key = D.path + '|' + rows.length + '|' + n + '|' + FOOT_SMOOTH_K;
-  if (key === _footFixKey) return;
-  _footFixKey = key;
-  fetch(apiUrl('/api/footfix'), {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({path: D.path, k: FOOT_SMOOTH_K, fps: 30, rows}),
-  }).catch(() => { _footFixKey = ''; });
+  /* 整段 try 住：落盘是 debug 附属功能，长视频（1 h）这份 JSON 能到几 MB，
+     stringify 万一抛异常不能把渲染链（ensurePeopleTracks）带崩。 */
+  try{
+    if (!D.path || !D.gtracksRaw || !D.gtracksRaw.length) return;
+    const raw = D.gtracksRaw, fix = D.gtracks || [];
+    const rows = raw.map((r, i) => {
+      const fm = new Map(((fix[i] && fix[i][1]) || []).map(e => [e[0], e]));
+      return [r[0], (r[1] || []).map(e => {
+        const f = fm.get(e[0]);
+        return f ? [e[0], e[1], e[2], f[1], f[2]] : [e[0], e[1], e[2], e[1], e[2]];
+      })];
+    });
+    const n = rows.reduce((a, r) => a + (r[1] || []).length, 0);
+    const key = D.path + '|' + rows.length + '|' + n + '|' + FOOT_SMOOTH_K;
+    if (key === _footFixKey) return;
+    _footFixKey = key;
+    fetch(apiUrl('/api/footfix'), {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: D.path, k: FOOT_SMOOTH_K, fps: 30, rows}),
+    }).catch(() => { _footFixKey = ''; });
+  }catch(e){ _footFixKey = ''; }
 }
 function ensurePeopleTracks(){
   if (D.gtracks && !D.gtracksDirty) return;
