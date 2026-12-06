@@ -207,13 +207,54 @@ def _merge_people(items):
 
 
 def _foot_x(bbox, kp):
-    """脚点 x：躯干中点（左右肩+左右髋）的水平均值，不足 2 个有效点退回框中点。"""
+    """旧口径（已停用，只留作回退）：脚点 x = 躯干中点，y 一律框底。"""
     if kp:
         xs = [kp[i][0] for i in (5, 6, 11, 12)
               if i < len(kp) and kp[i][2] >= 0.2]
         if len(xs) >= 2:
             return sum(xs) / len(xs)
     return (bbox[0] + bbox[2]) / 2.0
+
+
+FOOT_K = 0.46
+
+
+def _foot_point(bbox, kp):
+    """脚点（口径见《人形检测任务书》§17.7，三步，不许改）：
+
+    1) 踝沿小腿外推 0.46 倍小腿长得脚底：sole = ankle + 0.46×(ankle − knee)。
+       前提 ankle_y > knee_y；踝或膝置信度 <0.2 → 这只脚底未知。
+    2) 过两脚底中点作与框底平行的水平线；只剩一只就过那一只；两只都没有就用框底。
+    3) 与躯干竖线求交 → 脚点 = (躯干 x, 那条水平线的 y)。
+
+    躯干 x = 肩 5/6 + 髋 11/12 中置信度 ≥0.2 的点的水平均值，不足 2 个退回框中点。
+    bbox/kp 都是整帧像素坐标，返回 (x, y) 像素。
+    """
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    tx = (x1 + x2) / 2.0
+    if kp:
+        xs = [kp[i][0] for i in (5, 6, 11, 12)
+              if i < len(kp) and kp[i][2] >= 0.2]
+        if len(xs) >= 2:
+            tx = sum(xs) / len(xs)
+    ys = []
+    if kp:
+        for ai, ki in ((15, 14), (16, 13)):
+            if ai >= len(kp) or ki >= len(kp):
+                continue
+            a, k = kp[ai], kp[ki]
+            if a[2] < 0.2 or k[2] < 0.2:
+                continue
+            if not (a[1] > k[1]):
+                continue
+            ys.append(a[1] + FOOT_K * (a[1] - k[1]))
+    if len(ys) == 2:
+        ty = (ys[0] + ys[1]) / 2.0
+    elif len(ys) == 1:
+        ty = ys[0]
+    else:
+        ty = y2
+    return tx, ty
 
 
 def _detect_people_img(img, prev, t, bands=True, crop=None, poly=None, ground=None):
@@ -261,15 +302,15 @@ def _detect_people_img(img, prev, t, bands=True, crop=None, poly=None, ground=No
         x1, y1, x2, y2 = [float(v) for v in b]
         if y2 < ih * 0.28:
             continue
-        fx = _foot_x(b, kp)
-        # 脚点（躯干中点在框底的投影）不在场地四边形内的，视为场外人员
+        fx, fy = _foot_point(b, kp)
+        # 脚点不在场地四边形内的，视为场外人员
         if ground is not None and len(ground) >= 3:
             if cv2.pointPolygonTest(np.asarray(ground, np.float32),
-                                    (fx, y2), False) < 0:
+                                    (fx, fy), False) < 0:
                 continue
         people.append({
             'bbox': [x1 / iw, y1 / ih, x2 / iw, y2 / ih],
-            'foot': [fx / iw, y2 / ih],
+            'foot': [fx / iw, fy / ih],
             'score': round(float(s), 3),
             'kpts': [[round(x / iw, 4), round(y / ih, 4), round(c, 3)]
                      for x, y, c in kp],

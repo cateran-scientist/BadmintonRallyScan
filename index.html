@@ -1779,7 +1779,7 @@ function drawPersonBoxes(w, h){
   for (const p of (ng.list || [])){
     drawSkeleton(w, h, p, smoothKpts(ng, p));
     const x1 = p[0] * w, y1 = p[1] * h, x2 = p[2] * w, y2 = p[3] * h;
-    const pt = [footXOf(p), p[3]];
+    const pt = footOfOrBottom(p);
     const inside = ground ? pointInPoly(pt, ground) : null;
     const dist = ground ? signedDistPoly(pt, ground) : 0;
     const prob = ground ? 1 / (1 + Math.exp(-dist / 0.012)) : null;
@@ -1820,17 +1820,54 @@ function drawPersonBoxes(w, h){
   }
 }
 /* ---------- 脚点轨迹：物理约束跟踪（脚点=躯干中点在框底的投影，米制位移上限 0.4 m/帧=12 m/s） ---------- */
-/* 脚点 x：躯干中点（左右肩+左右髋，置信度 >0.2，至少 2 个点）的水平均值；不足退回框中点 */
-function footXOf(p){
-  if (p && p.length >= 5 + 51){
+/* 脚点（唯一入口，口径见《人形检测任务书》§17.7，三步，不许改）：
+   1) 踝沿小腿外推 0.46 倍小腿长 → 脚底；踝必须比膝低、踝和膝置信度 ≥0.2，否则这只脚底未知；
+   2) 过两脚底中点作与框底平行的水平线（只剩一只脚底就过那一只；两只都没有就是框底）；
+   3) 与躯干竖线求交 → 脚点 = (躯干 x, 那条水平线的 y)。
+   躯干 x = 肩 5/6 + 髋 11/12 中置信度 ≥0.2 的点的水平均值，不足 2 个退回框中点。
+   两种数据形状都收：扁平数组 [x1,y1,x2,y2,分数, 17×3] 或 {bbox, kpts}。
+   返回 [x, y]，0~1 归一化图像坐标。 */
+const FOOT_K = 0.46;
+function footPtOf(p){
+  let b = null, kp = null;
+  if (Array.isArray(p)){
+    b = p;
+    if (p.length >= 5 + 51){
+      kp = [];
+      for (let i = 0; i < 17; i++) kp.push([p[5 + i * 3], p[5 + i * 3 + 1], p[5 + i * 3 + 2]]);
+    }
+  } else if (p){
+    b = p.bbox || null; kp = p.kpts || null;
+  }
+  if (!b || b.length < 4) return null;
+  let tx = (b[0] + b[2]) / 2;
+  if (kp){
     let sum = 0, n = 0;
     for (const i of [5, 6, 11, 12]){
-      const x = p[5 + i * 3], c = p[5 + i * 3 + 2];
-      if (c > 0.2){ sum += x; n++; }
+      const q = kp[i];
+      if (q && q[2] >= 0.2){ sum += q[0]; n++; }
     }
-    if (n >= 2) return sum / n;
+    if (n >= 2) tx = sum / n;
   }
-  return (p[0] + p[2]) / 2;
+  const ys = [];
+  if (kp){
+    for (const [ai, ki] of [[15, 14], [16, 13]]){
+      const a = kp[ai], k = kp[ki];
+      if (!a || !k || a[2] < 0.2 || k[2] < 0.2) continue;
+      if (!(a[1] > k[1])) continue;
+      ys.push(a[1] + FOOT_K * (a[1] - k[1]));
+    }
+  }
+  const ty = ys.length === 2 ? (ys[0] + ys[1]) / 2
+           : ys.length === 1 ? ys[0]
+           : b[3];
+  return [tx, ty];
+}
+/* 数据不完整时的退化：帧数组的脚点，失败就退回「框底中点」，保证绘制不中断 */
+function footOfOrBottom(p){
+  const q = footPtOf(p);
+  if (q) return q;
+  return [(p[0] + p[2]) / 2, p[3]];
 }
 function inv3(H){
   const a = H[0][0], b = H[0][1], c = H[0][2], d = H[1][0], e = H[1][1],
@@ -2052,7 +2089,8 @@ function ensurePeopleTracks(){
   const Hi = courtTrackerHi(); if (!Hi) return;
   const measure = p => {
     if (!p || p.length < 5) return null;
-    const fx = footXOf(p), fy = p[3];
+    const ft = footOfOrBottom(p);
+    const fx = ft[0], fy = ft[1];
     const q = applyH(Hi, fx, fy);
     if (!q || !isFinite(q[0]) || !isFinite(q[1])) return null;
     if (q[0] < -12 || q[0] > 18 || q[1] < -12 || q[1] > 26) return null;
@@ -2062,21 +2100,7 @@ function ensurePeopleTracks(){
   const r = trackRows(rows, measure);
   D.gtracks = r.tracks; D.gfoot = r.foot;
 }
-/* 第二步实验变体的脚点追踪：每个变体各算一套，互不混用。 */
-function poseTorsoX(p){
-  const b = p && p.bbox, kp = p && p.kpts;
-  if (!b) return 0;
-  let x = (b[0] + b[2]) / 2;
-  if (kp){
-    const xs = [];
-    for (const i of [5, 6, 11, 12]){
-      const q = kp[i];
-      if (q && q[2] > 0.2) xs.push(q[0]);
-    }
-    if (xs.length >= 2) x = xs.reduce((a, c) => a + c, 0) / xs.length;
-  }
-  return x;
-}
+/* 第二步实验变体的脚点追踪：每个变体各算一套，互不混用（脚点口径同 footPtOf）。 */
 function ensureVariantTracks(key){
   if (!D.pexp || !D.pexp.people) return null;
   if (D.vtracks && D.vtracks[key]) return D.vtracks[key];
@@ -2086,7 +2110,8 @@ function ensureVariantTracks(key){
   const measure = p => {
     const b = p && p.bbox;
     if (!b || b.length < 4) return null;
-    const ix = poseTorsoX(p), iy = b[3];
+    const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
+    const ix = ft[0], iy = ft[1];
     const q = applyH(Hi, ix, iy);
     if (!q || !isFinite(q[0]) || !isFinite(q[1])) return null;
     if (q[0] < -12 || q[0] > 18 || q[1] < -12 || q[1] > 26) return null;
@@ -2237,7 +2262,8 @@ function drawPoseExp(w, h){
       const kp = [];
       for (const q of (p.kpts || [])) kp.push(q[0], q[1], q[2]);
       if (kp.length < 51) continue;
-      const fx = poseTorsoX(p), fy = b[3];
+      const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
+      const fx = ft[0], fy = ft[1];
       const inside = ground ? pointInPoly([fx, fy], ground) : null;
       const dist = ground ? signedDistPoly([fx, fy], ground) : 0;
       const prob = ground ? 1 / (1 + Math.exp(-dist / 0.012)) : null;
@@ -2266,7 +2292,7 @@ function drawPoseExp(w, h){
       dbgCtx.font = 'bold 16px "Segoe UI",sans-serif';
       dbgCtx.textBaseline = 'bottom';
       dbgCtx.fillStyle = color;
-      dbgCtx.fillText(m.short + (e ? ' #' + e[0] : ''),
+      dbgCtx.fillText(e ? '#' + e[0] : '',
                       x1 + 2, y1 > 22 ? y1 - 3 : y2 + 19);
     }
   }

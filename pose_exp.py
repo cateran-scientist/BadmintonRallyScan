@@ -52,18 +52,15 @@ DET = rs._court_det_region(COURT, W, H) if COURT else (None, None, None)
 
 
 def is_far(b, kp=None):
-    """远区：脚点（躯干中点在框底的投影）投到球场后半场；单应失败时退回框高阈值。
+    """远区：脚点投到球场后半场；单应失败时退回框高阈值。
 
-    kp 是归一化到 0~1 的 17 点，躯干中点取左右肩+左右髋中置信度 ≥0.2 的点的水平均值。
+    脚点口径同 A._foot_point（《人形检测任务书》§17.7）。
+    b 是整帧像素框；kp 是归一化到 0~1 的 17 点，先换成像素再用。
     """
-    x = (b[0] + b[2]) / 2.0
-    if kp:
-        xs = [kp[i][0] * W for i in (5, 6, 11, 12)
-              if i < len(kp) and kp[i][2] >= 0.2]
-        if len(xs) >= 2:
-            x = sum(xs) / len(xs)
+    kp_px = [[q[0] * W, q[1] * H, q[2]] for q in kp] if kp else None
+    x, y = A._foot_point(b, kp_px)
     if HGROUND is not None:
-        v = HGROUND @ np.array([x, b[3], 1.0])
+        v = HGROUND @ np.array([x, y, 1.0])
         if abs(v[2]) > 1e-9:
             return (v[1] / v[2]) > (rs.GR_H / 2)
     return (b[3] - b[1]) < FAR_H
@@ -223,10 +220,10 @@ def main():
             kp = [[q[0] + x0, q[1] + y0, q[2]] for q in kp]
             if wb[3] < H * 0.28:
                 continue
-            fx = A._foot_x(wb, kp)
+            fx, fy = A._foot_point(wb, kp)
             if DET[2] is not None and len(DET[2]) >= 3:
                 if cv2.pointPolygonTest(np.asarray(DET[2], np.float32),
-                                        (fx, wb[3]), False) < 0:
+                                        (fx, fy), False) < 0:
                     continue
             base.append({'bbox': wb, 'score': s, 'kpts': kp})
         if not base:
@@ -307,8 +304,8 @@ def main():
                 poly = np.asarray(DET[2], np.float32)
                 for p in people:
                     kp_px = [[q[0] * W, q[1] * H, q[2]] for q in p['kpts']]
-                    fx = A._foot_x(p['bbox'], kp_px)
-                    if cv2.pointPolygonTest(poly, (fx, p['bbox'][3]), False) >= 0:
+                    fx, fy = A._foot_point(p['bbox'], kp_px)
+                    if cv2.pointPolygonTest(poly, (fx, fy), False) >= 0:
                         kept.append(p)
                 people = kept
 

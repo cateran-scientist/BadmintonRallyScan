@@ -1,7 +1,6 @@
-// 用真实 pose 数据跑 index.html 里原样的 trackRows，核对与 Python 复刻一致。
-// 目的：确认「遮挡判据换成图像包含度」这一处改动的实际效果（ID 数、#4 是否接回）。
+// 用真实 pose 数据跑 index.html 里原样的 trackRows + footPtOf，核对与 Python 端同口径实现一致。
 const fs = require('fs');
-const {trackRows} = require('./_t_track_extract.js');
+const {trackRows, footPtOf} = require('./_t_track_extract.js');
 
 const HI = JSON.parse(fs.readFileSync('_t_hi.json', 'utf8'));
 const D = JSON.parse(fs.readFileSync('pose_exp_results.json', 'utf8'));
@@ -14,25 +13,11 @@ const applyH = (H, x, y) => {
           (H[1][0] * x + H[1][1] * y + H[1][2]) / d];
 };
 
-// 与 index.html 的 ensureVariantTracks / poseTorsoX 同口径
-function torsoX(p) {
-  const b = p.bbox, kp = p.kpts;
-  let x = (b[0] + b[2]) / 2;
-  if (kp) {
-    const xs = [];
-    for (const i of [5, 6, 11, 12]) {
-      const q = kp[i];
-      if (q && q[2] > 0.2) xs.push(q[0]);
-    }
-    if (xs.length >= 2) x = xs.reduce((a, c) => a + c, 0) / xs.length;
-  }
-  return x;
-}
-
 const measure = p => {
   const b = p.bbox;
   if (!b || b.length < 4) return null;
-  const ix = torsoX(p), iy = b[3];
+  const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
+  const ix = ft[0], iy = ft[1];
   const q0 = applyH(HI.Hg, ix * 640, iy * 360);   // 归一化 → 640×360 像素
   if (!q0) return null;
   const q = [q0[0] * HI.SC[0], q0[1] * HI.SC[1]]; // 像素 → 球场米制
@@ -47,21 +32,11 @@ const r = trackRows(rows, measure);
 const tracks = r.tracks;
 console.log(`跑了 ${tracks.length} 帧，耗时 ${Date.now() - t0} ms`);
 
-const life = new Map(), seq = new Map();
-for (const [t, cur] of tracks) {
-  for (const row of cur) {
-    const id = row[0];
-    life.set(id, (life.get(id) || 0) + 1);
-    if (!seq.has(id)) seq.set(id, []);
-    seq.get(id).push([t, row[1], row[2]]);   // 归一化 ix, iy
-  }
-}
+const life = new Map();
+for (const [, cur] of tracks) for (const row of cur) life.set(row[0], (life.get(row[0]) || 0) + 1);
 const lens = [...life.values()].sort((a, b) => b - a);
-const short = lens.filter(v => v <= 5).length;
-console.log(`ID 总数 ${life.size}  ≤5帧 ${short}  最长 5 条 [${lens.slice(0, 5)}]`);
+console.log(`ID 总数 ${life.size}  ≤5帧 ${lens.filter(v => v <= 5).length}  最长 5 条 [${lens.slice(0, 5)}]`);
 
-// #4 那一例：1.667 s 在 (1.11,8.98) 米制 → 换回归一化不必要，直接看同一 ID 是否贯穿
-// 用地面位置找：1.667 s 场上有谁离 (1.11,8.98) 最近
 function nearest(t, xy) {
   let best = null;
   for (const [tt, cur] of tracks) {
@@ -75,7 +50,19 @@ function nearest(t, xy) {
   }
   return best;
 }
-const g = nearest(1.667, [1.11, 8.98]);
-const b = nearest(2.333, [1.15, 8.89]);
-console.log(`断轨案例：1.667 s #${g ? g[1] : '-'} → 2.333 s #${b ? b[1] : '-'}  ` +
-            (g && b && g[1] === b[1] ? '接回' : '换号'));
+const g1 = nearest(1.667, [1.11, 8.98]);
+const g2 = nearest(2.333, [1.15, 8.89]);
+console.log(`断轨案例：1.667 s #${g1 ? g1[1] : '-'} → 2.333 s #${g2 ? g2[1] : '-'}  ` +
+            (g1 && g2 && g1[1] === g2[1] ? '接回' : '换号'));
+
+// ---- 脚点逐框比对：把 JS 的 footPtOf 结果落盘，Python 那边同一份数据再算一遍 ----
+const out = [];
+rows.forEach((row, i) => {
+  const boxes = row[1] || [];
+  boxes.forEach((p, j) => {
+    const ft = footPtOf(p) || [(p.bbox[0] + p.bbox[2]) / 2, p.bbox[3]];
+    out.push([i, j, +ft[0].toFixed(6), +ft[1].toFixed(6)]);
+  });
+});
+fs.writeFileSync('_t_js_foot.json', JSON.stringify(out));
+console.log(`脚点落盘 ${out.length} 个框 → _t_js_foot.json`);

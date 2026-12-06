@@ -1,13 +1,44 @@
-function footXOf(p){
-  if (p && p.length >= 5 + 51){
+const FOOT_K = 0.46;
+function footPtOf(p){
+  let b = null, kp = null;
+  if (Array.isArray(p)){
+    b = p;
+    if (p.length >= 5 + 51){
+      kp = [];
+      for (let i = 0; i < 17; i++) kp.push([p[5 + i * 3], p[5 + i * 3 + 1], p[5 + i * 3 + 2]]);
+    }
+  } else if (p){
+    b = p.bbox || null; kp = p.kpts || null;
+  }
+  if (!b || b.length < 4) return null;
+  let tx = (b[0] + b[2]) / 2;
+  if (kp){
     let sum = 0, n = 0;
     for (const i of [5, 6, 11, 12]){
-      const x = p[5 + i * 3], c = p[5 + i * 3 + 2];
-      if (c > 0.2){ sum += x; n++; }
+      const q = kp[i];
+      if (q && q[2] >= 0.2){ sum += q[0]; n++; }
     }
-    if (n >= 2) return sum / n;
+    if (n >= 2) tx = sum / n;
   }
-  return (p[0] + p[2]) / 2;
+  const ys = [];
+  if (kp){
+    for (const [ai, ki] of [[15, 14], [16, 13]]){
+      const a = kp[ai], k = kp[ki];
+      if (!a || !k || a[2] < 0.2 || k[2] < 0.2) continue;
+      if (!(a[1] > k[1])) continue;
+      ys.push(a[1] + FOOT_K * (a[1] - k[1]));
+    }
+  }
+  const ty = ys.length === 2 ? (ys[0] + ys[1]) / 2
+           : ys.length === 1 ? ys[0]
+           : b[3];
+  return [tx, ty];
+}
+/* 数据不完整时的退化：帧数组的脚点，失败就退回「框底中点」，保证绘制不中断 */
+function footOfOrBottom(p){
+  const q = footPtOf(p);
+  if (q) return q;
+  return [(p[0] + p[2]) / 2, p[3]];
 }
 function inv3(H){
   const a = H[0][0], b = H[0][1], c = H[0][2], d = H[1][0], e = H[1][1],
@@ -222,4 +253,4 @@ function trackRows(rows, measureOf){
   return {tracks: out, foot};
 }
 
-module.exports = {trackRows, footXOf};
+module.exports = {trackRows, footPtOf, footOfOrBottom};
