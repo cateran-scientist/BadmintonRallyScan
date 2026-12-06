@@ -153,7 +153,9 @@ def measure(p, Hg):
                 ix=fx, iy=b[3], score=p.get('score', float('nan')), p=p)
 
 
-def track_rows(rows, Hg, t0, t1, verbose=True, gap_plain=None, stat=None):
+def track_rows(rows, Hg, t0, t1, verbose=True, gap_plain=None, stat=None, snap=None):
+    """snap: 传一个 dict 进来，会在每次更新后记录 (t, id) 的卡尔曼状态与观测，
+    用来做「墓碑里该留什么」的预测误差实验。"""
     if gap_plain is not None:
         globals()['_GAP_PLAIN_OVERRIDE'] = gap_plain
     active = []
@@ -251,6 +253,11 @@ def track_rows(rows, Hg, t0, t1, verbose=True, gap_plain=None, stat=None):
                 kf_update(tr['kf'], pc['y'], pc['S'])
                 tr['z'] = it['f']
                 tr['w'], tr['h'], tr['last'] = it['w'], it['h'], i
+                if snap is not None:
+                    import copy as _copy
+                    snap[(round(t, 3), tr['id'])] = dict(
+                        kf=_copy.deepcopy(tr['kf']), f=tuple(it['f']),
+                        w=it['w'], h=it['h'])
                 cur.append((tr['id'], it))
         for j, it in enumerate(infos):
             if used[j]:
