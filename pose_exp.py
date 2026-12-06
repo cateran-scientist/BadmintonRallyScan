@@ -54,7 +54,7 @@ DET = rs._court_det_region(COURT, W, H) if COURT else (None, None, None)
 def is_far(b, kp=None):
     """远区：脚点投到球场后半场；单应失败时退回框高阈值。
 
-    脚点口径同 A._foot_point（《人形检测任务书》§17.7）。
+    脚点口径同 A._foot_point（《人形检测任务书》§27）。
     b 是整帧像素框；kp 是归一化到 0~1 的 17 点，先换成像素再用。
     """
     kp_px = [[q[0] * W, q[1] * H, q[2]] for q in kp] if kp else None

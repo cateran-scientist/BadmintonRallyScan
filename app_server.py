@@ -216,19 +216,21 @@ def _foot_x(bbox, kp):
     return (bbox[0] + bbox[2]) / 2.0
 
 
-FOOT_K = 0.46
+FOOT_K = 0.46        # v2 口径的踝→脚底外推系数；v3（§27）起不再参与计算，留作旧实验脚本引用
 
 
 def _foot_point(bbox, kp):
-    """脚点（口径见《人形检测任务书》§17.7，三步，不许改）：
+    """脚点（口径见《人形检测任务书》§27，用户 2026-12-06 20:14 口述，三步，不许改）：
 
-    1) 踝沿小腿外推 0.46 倍小腿长得脚底：sole = ankle + 0.46×(ankle − knee)。
-       前提 ankle_y > knee_y；踝或膝置信度 <0.2 → 这只脚底未知。
-    2) 过两脚底中点作与框底平行的水平线；只剩一只就过那一只；两只都没有就用框底。
-    3) 与躯干竖线求交 → 脚点 = (躯干 x, 那条水平线的 y)。
+    1) a = 两脚踝高度差的一半 = |y(踝15) − y(踝16)| / 2。
+    2) M = 躯干中心到框底的垂足 = (躯干 x, 框底 y)。
+    3) 脚点 = M 点上方距离 a 的点 = (躯干 x, 框底 y − a)。
+
+    退化：没找到脚踝（任一踝缺失或置信度 <0.2，算不出高度差）、
+          或两踝重合（高度差为 0，a = 0）→ 脚点即 M。
 
     躯干 x = 肩 5/6 + 髋 11/12 中置信度 ≥0.2 的点的水平均值，不足 2 个退回框中点。
-    bbox/kp 都是整帧像素坐标，返回 (x, y) 像素。
+    v3 起膝（13/14）不参与；bbox/kp 都是整帧像素坐标，返回 (x, y) 像素。
     """
     x1, y1, x2, y2 = [float(v) for v in bbox]
     tx = (x1 + x2) / 2.0
@@ -237,28 +239,16 @@ def _foot_point(bbox, kp):
               if i < len(kp) and kp[i][2] >= 0.2]
         if len(xs) >= 2:
             tx = sum(xs) / len(xs)
-    ys = []
-    if kp:
-        for ai, ki in ((15, 14), (16, 13)):
-            if ai >= len(kp) or ki >= len(kp):
-                continue
-            a, k = kp[ai], kp[ki]
-            if a[2] < 0.2 or k[2] < 0.2:
-                continue
-            if not (a[1] > k[1]):
-                continue
-            ys.append(a[1] + FOOT_K * (a[1] - k[1]))
-    if len(ys) == 2:
-        ty = (ys[0] + ys[1]) / 2.0
-    elif len(ys) == 1:
-        ty = ys[0]
-    else:
-        ty = y2
-    return tx, ty
+    a = 0.0
+    if kp and len(kp) > 16:
+        al, ar = kp[15], kp[16]
+        if al[2] >= 0.2 and ar[2] >= 0.2:
+            a = abs(al[1] - ar[1]) / 2.0
+    return tx, y2 - a
 
 
 def _detect_people_img(img, prev, t, bands=True, crop=None, poly=None, ground=None):
-    """YOLO 姿态检测人形；脚点取躯干中点在框底的投影。
+    """YOLO 姿态检测人形；脚点口径见 _foot_point（§27：框底垂足 − 半踝高差）。
 
     躯干中点 = 左右肩（5/6）+ 左右髋（11/12）中置信度 ≥0.2 的点的水平均值；
     有效点不足 2 个时退回框底中点。竖直方向仍取框底 y2。
