@@ -156,8 +156,6 @@ GR_SIZE_TOL = 0.55    # 平均速度相差不超过 55% 才算大小相近
 GR_MERGE_DIST = 4     # 只有中心距 <= 4 格（约 0.2 m）的碎块才算同一运动实体
 GR_SCORE_NORM = 20000.0  # 位移分归一化：sqrt(Σ(组内箭头大小之和)²) 的尺度（p90 约 14k）
 GR_SAVE_HZ = 30       # group 位置/箭头的落盘频率（30 Hz = 每帧都有）
-GR_PEOPLE_EVERY = 1   # 人形检测采样间隔（1 = 每帧都跑）
-PEOPLE_ENABLED = False  # 人形检测：轨道/复选框已移除，默认不再计算；代码保留，需要时可改回 True
 FLOW_ENABLED = False   # 「地面活动（位移）」：暂时关闭，节省机标算力（轨道保留，数据为空）
 
 # ---- 「地面活动（帧差）」二值面积口径 ----
@@ -643,7 +641,7 @@ class DetectJob(threading.Thread):
         self._v_saved = 0.0        # 上次落盘（墙上时间）
         self._vprev = None         # 上一帧缩放后的灰度（当前 pass）
         # 「场地活动」：俯视平面的光流 + 人（group）聚类
-        self.gflow = {}            # pass -> [[t, 活动分, groups, sdiff, people]]
+        self.gflow = {}            # pass -> [[t, 活动分, groups, sdiff]]
         self._gpub = {}            # pass -> 已下发给前端的行数（实时增量）
         self._gprev = None         # 上一帧俯视灰度（当前 pass）
         self._gprev48 = None       # 上一帧俯视 48×96 灰度（发球检测用）
@@ -868,30 +866,6 @@ class DetectJob(threading.Thread):
                             mk = dm >= GR_DIFF_THR
                             area = float(self._gW[mk].sum()) if (self._gW is not None and mk.any()) else 0.0
                             sd = min(1.0, (area / GR_AREA_REF) ** 2)
-                    # 人形检测：每帧都跑，结果随行下发/落盘
-                    people = None
-                    if PEOPLE_ENABLED and i % GR_PEOPLE_EVERY == 0:
-                        try:
-                            import app_server
-                            pr = app_server._detect_people_img(
-                                color, None, gt,
-                                bands=False, crop=self._det_crop,
-                                poly=self._det_poly, ground=self._det_ground)
-                            people = []
-                            for q in (pr.get('people') or []):
-                                row = [round(float(q['bbox'][0]), 4),
-                                       round(float(q['bbox'][1]), 4),
-                                       round(float(q['bbox'][2]), 4),
-                                       round(float(q['bbox'][3]), 4),
-                                       round(float(q['score']), 3)]
-                                # 17 个 COCO 关键点依次展平；老数据没有这一截
-                                for kx, ky, kc in (q.get('kpts') or []):
-                                    row += [round(float(kx), 4),
-                                            round(float(ky), 4),
-                                            round(float(kc), 3)]
-                                people.append(row)
-                        except Exception:
-                            people = None
                     slot = int(round(gt * GR_SAVE_HZ))
                     keep = slot != self._g_save_n
                     if keep:
@@ -899,7 +873,7 @@ class DetectJob(threading.Thread):
                         with self._m_lock:
                             self.gflow.setdefault(pi, []).append(
                                 [round(gt, 3), round(sc, 4), groups,
-                                 None if sd is None else round(sd, 4), people])
+                                 None if sd is None else round(sd, 4)])
                     i += 1
             except Exception as e:
                 self.error = 'video: ' + str(e)[:200]
@@ -1658,7 +1632,7 @@ class DetectJob(threading.Thread):
                                             self._cov_motion_now())
         except Exception:
             pass
-        # 「场地活动」曲线 + 每帧最多 4 个人（group）的位置/位移
+        # 「场地活动（帧差）」曲线（groups 现在恒为空：位移轨道已删，FLOW_ENABLED=False）
         try:
             with self._m_lock:
                 grows = sorted((r for lst in self.gflow.values() for r in lst),
@@ -1669,7 +1643,6 @@ class DetectJob(threading.Thread):
                     [[r[0], r[1]] for r in grows],
                     [[r[0], r[2]] for r in grows if r[2]],
                     [[r[0], r[3]] for r in grows if len(r) > 3 and r[3] is not None],
-                    [[r[0], r[4]] for r in grows if len(r) > 4 and r[4] is not None],
                     self._cov_motion_now())
         except Exception:
             pass
@@ -1809,122 +1782,6 @@ class DetectJob(threading.Thread):
                     # 这一趟要扫的区间（缺口调度会把一个缺口切成「播放头那侧 + 另一侧」
                     # 两段），前端靠它画「已扫过」的斜纹区
                     passes=[[round(a, 2), round(b, 2)] for a, b in self.passes])
-
-
-class PeopleRescanJob(threading.Thread):
-    """只重算人形检测（框 + 17 关键点）。
-
-    不走音频、不算地面活动、不动覆盖账本；结果并进 ground_<key>.json 的
-    people 字段，score / groups / sdiff 原样保留。用于「骨架重扫」这种
-    只想更新人形数据、不想重跑整片音频分析的场景。
-    """
-    def __init__(self, path, start=0.0, end=0.0):
-        super().__init__(daemon=True)
-        self.path = path
-        self.t0 = max(0.0, float(start or 0.0))
-        self.t1 = float(end or 0.0)
-        self.processed = 0.0
-        self.running = True
-        self.stopped = False
-        self.error = None
-        self._finished = False
-        self._pending = []          # 待并入 ground json 的人形行
-        self._merged_until = self.t0
-        self._cur_t = self.t0
-        self._proc = None
-
-    def run(self):
-        try:
-            import app_server
-            if self.t1 <= self.t0:
-                info = app_server.probe(self.path)
-                self.t1 = float(info.get('duration') or 0.0)
-            court = (app_server.get_state(self.path) or {}).get('court')
-            det = _court_det_region(court, W, H) if court else None
-            crop = det[0] if det else None
-            poly = det[1] if det else None
-            ground = det[2] if det else None
-            total = max(0.1, self.t1 - self.t0)
-            cmd = [FFMPEG, '-hide_banner', '-loglevel', 'error',
-                   '-ss', '%.3f' % self.t0, '-t', '%.3f' % total,
-                   '-i', self.path,
-                   '-vf', 'fps=%g,scale=%d:%d' % (FPS, W, H),
-                   '-pix_fmt', 'bgr24', '-f', 'rawvideo', '-']
-            p = subprocess_popen(cmd)
-            self._proc = p
-            fsz = W * H
-            i = 0
-            last_merge = time.time()
-            while not self.stopped:
-                raw = p.stdout.read(fsz * 3)
-                if len(raw) < fsz * 3:
-                    break
-                color = np.frombuffer(raw, np.uint8).reshape(H, W, 3)
-                t = self.t0 + i / FPS
-                pr = app_server._detect_people_img(
-                    color, None, t, bands=False,
-                    crop=crop, poly=poly, ground=ground)
-                rows = []
-                for q in (pr.get('people') or []):
-                    row = [round(float(q['bbox'][0]), 4),
-                           round(float(q['bbox'][1]), 4),
-                           round(float(q['bbox'][2]), 4),
-                           round(float(q['bbox'][3]), 4),
-                           round(float(q['score']), 3)]
-                    for kx, ky, kc in (q.get('kpts') or []):
-                        row += [round(float(kx), 4), round(float(ky), 4),
-                                round(float(kc), 3)]
-                    rows.append(row)
-                if rows:
-                    self._pending.append([round(t, 3), rows])
-                self._cur_t = t
-                i += 1
-                self.processed = min(total, i / FPS)
-                if time.time() - last_merge >= 10:
-                    self._flush()
-                    last_merge = time.time()
-        except Exception as e:
-            self.error = str(e)[:300]
-        finally:
-            try:
-                self._flush()
-            except Exception:
-                pass
-            if self._proc:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self.running = False
-            self._finished = True
-
-    def _flush(self):
-        """把已算出的行并进 ground json；即使没有检测到人也要清掉旧行。"""
-        end = min(self.t1, self._cur_t)
-        if end <= self._merged_until + 1e-6:
-            self._pending = []
-            return
-        import app_server
-        app_server.merge_people_only(self.path, self._pending,
-                                     [(self._merged_until, end)])
-        self._merged_until = end
-        self._pending = []
-
-    def kill(self):
-        self.stopped = True
-        try:
-            if self._proc:
-                self._proc.kill()
-        except Exception:
-            pass
-
-    def status(self):
-        total = max(1e-3, self.t1 - self.t0)
-        return {'running': bool(self.running),
-                'processed': round(self.processed, 2),
-                'duration': round(total, 2),
-                'progress': round(min(1.0, self.processed / total), 4),
-                'error': self.error}
 
 
 def trailing_mean(v, w=5):

@@ -28,9 +28,8 @@ FAR_H = 0.30 * H          # 单应失败时的兜底：框高小于 108px 视为
 IOU_NMS = 0.5
 CROP_EXPAND = 1.25        # 人体框外扩倍数；MMPose/常见 top-down 流程默认 1.25
 
-VARIANTS = ['ylp640', 'ylp640_320', 'ylp640_256']
+VARIANTS = ['ylp640_320', 'ylp640_256']
 TITLES = {
-    'ylp640': 'YLP640',
     'ylp640_half320': 'YLP640+0.5*YLP320',
     'ylp640_320': 'YLP640+YLP320',
     'ylp640_256': 'YLP640+YLP256',
@@ -269,33 +268,21 @@ def main():
             people = [{'bbox': list(p['bbox']), 'score': p['score'],
                        'kpts': [[q[0] / W, q[1] / H, q[2]] for q in p['kpts']]}
                       for p in base]
-            if v == 'ylp640':
-                times[v].append(ms1)
-            else:
-                model = pose320 if v in ('ylp640_half320', 'ylp640_320') else pose256
-                t2 = 0.0
-                call = 0
-                for p in people:
-                    far = is_far(p['bbox'], p.get('kpts'))
-                    if v == 'ylp640_half320' and not far:
-                        continue
-                    nb, kp, ms = second_yolo(model, p['bbox'])
-                    t2 += ms
-                    if kp is None:
-                        continue
-                    call += 1
-                    # 第二步精修数据（框 + 关键点）存在时，直接取代第一步
-                    if nb is not None:
-                        p['bbox'] = nb
-                    if v == 'ylp640_half320':
-                        p['kpts'] = [[0.5 * a[0] + 0.5 * b[0],
-                                      0.5 * a[1] + 0.5 * b[1],
-                                      0.5 * a[2] + 0.5 * b[2]]
-                                     for a, b in zip(p['kpts'], kp)]
-                    else:
-                        p['kpts'] = kp
-                times[v].append(ms1 + t2)
-                second_calls[v] += call
+            model = pose320 if v == 'ylp640_320' else pose256
+            t2 = 0.0
+            call = 0
+            for p in people:
+                nb, kp, ms = second_yolo(model, p['bbox'])
+                t2 += ms
+                if kp is None:
+                    continue
+                call += 1
+                # 第二步精修数据（框 + 关键点）存在时，直接取代第一步
+                if nb is not None:
+                    p['bbox'] = nb
+                p['kpts'] = kp
+            times[v].append(ms1 + t2)
+            second_calls[v] += call
 
             # 第二步精修后重新做脚点过滤：精修框可能漂到其他人/场外，
             # 不重新过滤会把 0:18.17 那种低分框的脚点甩到 y=24m。

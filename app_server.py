@@ -47,8 +47,6 @@ POSE_MODEL_PATH = os.path.join(ROOT, 'models', 'yolov8n-pose.onnx')
 _POSE_MODEL = None
 _POSE_IN = 'images'
 _PERSON_LOCK = threading.RLock()    # 模型加载 + 推理串行化
-_LAST_CAP = {'img': None, 't': -1.0}
-_CAP_LOCK = threading.Lock()
 YOLO_SIZE = 640
 YOLO_THREADS = 6
 PERSON_CONF = 0.12
@@ -308,10 +306,6 @@ def _detect_people_img(img, prev, t, bands=True, crop=None, poly=None, ground=No
     people.sort(key=lambda p: -p['score'])
     return {'people': people[:16], 't': float(t), 'size': [iw, ih]}
 
-
-def detect_people(path, t):
-    img = _frame_at(path, t)
-    return _detect_people_img(img, None, t)
 
 STATE_LOCK = threading.RLock()
 SAVE_LOCK = threading.Lock()
@@ -599,7 +593,6 @@ CURRENT = {'path': None}
 # 多个网页各开一个视频：作业、播放头、调度开关全部按视频路径分开存，
 # 这样两个标签页可以同时机标/播放，互不顶掉。
 JOBS = {}            # key_of(path) -> DetectJob
-PEOPLE_JOBS = {}     # key_of(path) -> PeopleRescanJob（只重算人形检测）
 JOB_GEN = {}         # key_of(path) -> 每起一个新作业 +1；前端靠它发现「作业被换过」
 PROXIES = {}         # key_of(path) -> 可播放副本生成进度
 CLIP_LOCK = threading.Lock()
@@ -859,14 +852,6 @@ def load_signal_track(path):
                 'saved': j.get('saved', '')}
     except Exception:
         return {'hits': [], 'motion': [], 'saved': ''}
-
-
-# ---------------- 脚点修正结果（按追踪器 ID 居中平滑） ----------------
-# 原始脚点仍然由 _foot_point() 算、存在 sig/pose_*.json 的 foot 字段，不动它。
-# 这里另存一份前端追踪 + 平滑后的值，方便 debug 时逐帧对比「原始 vs 修正」。
-def footfix_file(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return os.path.join(SIGNAL_DIR, 'footfix_%s.json' % key)
 
 
 def merge_signal_track(path, hits, motion, ranges, motion_ranges=None):
@@ -1129,14 +1114,12 @@ def load_vhit(path):
         return {'score': [], 'events': [], 'saved': '', 'stats': {}}
 
 
-def merge_ground_track(path, score, groups, sdiff, people, ranges):
+def merge_ground_track(path, score, groups, sdiff, ranges):
     """把扫描实时算出的「地面活动」并入 sig/ground_<key>.json。
 
     score: [(t, 0~1)] 位移算法总分；
     groups: [(t, [[x0, y0, x1, y1, cx, cy, dx, dy, 分, 面积], ...])]；
     sdiff: [(t, 0~1)] 俯视灰度差分（帧差算法 / 发球检测用）；
-    people: [(t, [[x1, y1, x2, y2, 概率, kpt0x, kpt0y, kpt0c, ...], ...])] 人形检测框（归一化）；
-        每个框后面依次是 17 个 COCO 关键点的 (x, y, 置信度)，没有关键点时只有前 5 项。
     ranges 是这次扫过的区间，区间外旧数据保留。
     """
     if not path:
@@ -1175,67 +1158,16 @@ def merge_ground_track(path, score, groups, sdiff, people, ranges):
               if len(g) >= 2 and not covered(float(g[0]))]
         sg = [p for p in (old.get('sdiff') or [])
               if len(p) >= 2 and not covered(float(p[0]))]
-    pp = [p for p in (old.get('people') or [])
-          if len(p) >= 2 and not covered(float(p[0]))]
     sc = sorted(sc + [[round(float(t), 3), round(float(v), 4)] for t, v in score],
                 key=lambda x: float(x[0]))
     gp = sorted(gp + [[round(float(t), 3), rg(g)] for t, g in groups],
                 key=lambda x: float(x[0]))
     sg = sorted(sg + [[round(float(t), 3), round(float(v), 4)] for t, v in sdiff],
                 key=lambda x: float(x[0]))
-    pp = sorted(pp + [[round(float(t), 3), [[round(float(v), 4) for v in b]
-                                            for b in (boxes or [])]]
-                      for t, boxes in people],
-                key=lambda x: float(x[0]))
     j = {'schema': 1, 'path': os.path.abspath(path), 'fps': 10.0,
          't0': sc[0][0] if sc else 0.0, 't1': sc[-1][0] if sc else 0.0,
-         'score': sc, 'groups': gp, 'sdiff': sg, 'people': pp,
-         'stats': {'frames': len(sc), 'group_frames': len(gp),
-                   'people_frames': len(pp), 'live': True},
-         'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
-    try:
-        os.makedirs(SIGNAL_DIR, exist_ok=True)
-        tmp = ground_file(path) + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(j, f, ensure_ascii=False)
-        os.replace(tmp, ground_file(path))
-    except Exception:
-        pass
-
-
-def merge_people_only(path, people, ranges):
-    """只把「人形检测」并进 sig/ground_<key>.json，其余字段原样保留。
-
-    people: [(t, [[x1, y1, x2, y2, 分数, 17×(x,y,c) 展平], ...])]
-    ranges: 这次扫过的区间；区间内旧的人形行会被替换（即使新数据是空的）。
-    用于「只重算人形」：不动 score / groups / sdiff，也不碰覆盖账本。
-    """
-    if not path:
-        return
-    try:
-        old = load_ground(path)
-    except Exception:
-        old = {}
-    rs = [(float(a), float(b)) for a, b in (ranges or [])]
-
-    def covered(t):
-        return any(a - 1e-6 <= t <= b + 1e-6 for a, b in rs)
-
-    pp = [p for p in (old.get('people') or [])
-          if len(p) >= 2 and not covered(float(p[0]))]
-    pp += [[round(float(t), 3),
-            [[round(float(v), 4) for v in b] for b in (boxes or [])]]
-           for t, boxes in people]
-    pp.sort(key=lambda x: float(x[0]))
-    stats = dict(old.get('stats') or {})
-    stats['people_frames'] = len(pp)
-    j = {'schema': 1, 'path': os.path.abspath(path),
-         'fps': old.get('fps', 10.0),
-         't0': old.get('t0'), 't1': old.get('t1'),
-         'score': old.get('score') or [],
-         'groups': old.get('groups') or [],
-         'sdiff': old.get('sdiff') or [],
-         'people': pp, 'stats': stats,
+         'score': sc, 'groups': gp, 'sdiff': sg,
+         'stats': {'frames': len(sc), 'group_frames': len(gp), 'live': True},
          'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
     try:
         os.makedirs(SIGNAL_DIR, exist_ok=True)
@@ -1249,20 +1181,20 @@ def merge_people_only(path, people, ranges):
 
 def load_ground(path):
     if not path:
-        return {'score': [], 'groups': [], 'sdiff': [], 'people': [],
+        return {'score': [], 'groups': [], 'sdiff': [],
                 'saved': '', 'stats': {}}
     try:
         with open(ground_file(path), encoding='utf-8') as f:
             j = json.load(f)
         if int(j.get('schema') or 0) != 1:
-            return {'score': [], 'groups': [], 'sdiff': [], 'people': [],
+            return {'score': [], 'groups': [], 'sdiff': [],
                     'saved': '', 'stats': {}}
         return {'score': j.get('score') or [], 'groups': j.get('groups') or [],
-                'sdiff': j.get('sdiff') or [], 'people': j.get('people') or [],
+                'sdiff': j.get('sdiff') or [],
                 'saved': j.get('saved', ''), 'stats': j.get('stats') or {},
                 't0': j.get('t0'), 't1': j.get('t1')}
     except Exception:
-        return {'score': [], 'groups': [], 'sdiff': [], 'people': [],
+        return {'score': [], 'groups': [], 'sdiff': [],
                 'saved': '', 'stats': {}}
 
 
@@ -1538,7 +1470,7 @@ def token_for(path):
 # 以脚本方式启动时本模块名为 __main__，让 rally_stream 里的
 # `import app_server` 复用同一个模块，避免出现两份独立 STATE。
 sys.modules.setdefault('app_server', sys.modules[__name__])
-from rally_stream import DetectJob, PeopleRescanJob
+from rally_stream import DetectJob
 
 
 # ---------------- 缺口调度 ----------------
@@ -1700,9 +1632,6 @@ def supervise_once(path):
     sup = sup_of(path)
     if sup.get('stopped'):
         return          # 用户终止过了：别再自己起作业
-    pj = PEOPLE_JOBS.get(key_of(path))
-    if pj and pj.running:
-        return          # 正在只重算人形：别再起机标作业，避免两边同时写 ground json
     if time.time() - _LAST_USER_ACTION.get(key_of(path), 0.0) < USER_ACTION_GRACE:
         return          # 用户刚点过「机标」：让用户那一手先落地，监督线程别插队
     dur = cur_duration(path)
@@ -2013,12 +1942,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_ground(q)
         if u.path == '/api/pose_exp':
             return self.api_pose_exp(q)
-        if u.path == '/api/footfix':
-            return self.api_footfix(q)
-        if u.path == '/api/people/rescan/status':
-            return self.api_people_rescan_status(q)
-        if u.path == '/api/people':
-            return self.api_people(q)
         if u.path == '/api/spec':
             return self.api_spec(q)
         if u.path == '/api/proxy/status':
@@ -2085,11 +2008,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        if u.path == '/api/people_frame':
-            return self.api_people_frame(q)
         b = self._body()
-        if u.path == '/api/footfix':
-            return self.api_footfix(None, b)
         if u.path == '/api/open':
             return self.api_open(b)
         if u.path == '/api/state':
@@ -2104,10 +2023,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_detect_pause(b)
         if u.path == '/api/detect/stop':
             return self.api_detect_stop(b)
-        if u.path == '/api/people/rescan':
-            return self.api_people_rescan_start(b)
-        if u.path == '/api/people/rescan/stop':
-            return self.api_people_rescan_stop(b)
         if u.path == '/api/auto/clear':
             return self.api_clear_auto(b)
         if u.path == '/api/manual':
@@ -2288,35 +2203,6 @@ class Handler(BaseHTTPRequestHandler):
         j['n_mot'] = len(j.get('motion') or [])
         return self._json(j)
 
-    def api_people_frame(self, q):
-        """调试用：直接对前端上传的当前画面做人员检测，避免抽帧延迟。"""
-        try:
-            n = int(self.headers.get('Content-Length', '0') or 0)
-        except (TypeError, ValueError):
-            n = 0
-        body = self.rfile.read(n) if n > 0 else b''
-        img = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR) if body else None
-        if img is None:
-            return self._json({'people': [], 'error': 'image'})
-        try:
-            t = float((q.get('t') or ['0'])[0] or 0)
-        except (TypeError, ValueError):
-            t = 0.0
-        with _CAP_LOCK:
-            prev = _LAST_CAP['img']
-            if prev is not None and abs(t - _LAST_CAP['t']) > 0.6:
-                prev = None
-            _LAST_CAP['img'] = img
-            _LAST_CAP['t'] = t
-        try:
-            return self._json(_detect_people_img(img, prev, t))
-        except Exception as e:
-            return self._json({'people': [], 'error': str(e)})
-
-    def api_people(self, q):
-        """兼容旧页面：人员检测已改为前端上传当前帧的 POST 接口。"""
-        return self._json({'people': [], 'error': 'use /api/people_frame'})
-
     def api_vhit(self, q=None):
         """时间轴「击球画面」轨道：scene_hit.py 离线算好的挥拍速度分数与峰点。"""
         path = self._q_path(q)
@@ -2340,52 +2226,9 @@ class Handler(BaseHTTPRequestHandler):
         j = load_ground(path)
         j['n_pt'] = len(j.get('score') or [])
         j['n_group'] = len(j.get('groups') or [])
-        j['n_people'] = len(j.get('people') or [])
         if not j['n_pt']:
             j['hint'] = '还没有场地活动数据：开始机标扫描后会自动生成'
         return self._json(j)
-
-    def api_footfix(self, q=None, body=None):
-        """脚点修正结果的存取（前端按追踪器 ID 居中平滑后的值）。
-
-        GET  ?path=...  读回上次存的修正结果（没有就返回 ok=False，不报错）
-        POST {path, k, fps, rows}  覆盖写；rows = [[t, [[id, x0, y0, x1, y1], ...]], ...]
-             x0/y0 = 原始脚点（前端 measure 出来的），x1/y1 = 修正脚点（归一化坐标）。
-
-        原始脚点在后端 sig/pose_*.json 的 foot 字段，这里**只增不改**。
-        """
-        if self.command == 'GET':
-            path = (q.get('path') or [''])[0] if q else ''
-            if not path:
-                return self._json({'ok': False, 'error': 'missing path'})
-            try:
-                with open(footfix_file(path), encoding='utf-8') as f:
-                    j = json.load(f)
-                j['ok'] = True
-                return self._json(j)
-            except Exception:
-                return self._json({'ok': False, 'error': 'no footfix cache'})
-        body = body if body is not None else (self._body() or {})
-        path = body.get('path') or ''
-        rows = body.get('rows') or []
-        if not path or not rows:
-            return self._json({'ok': False, 'error': 'missing path/rows'})
-        try:
-            os.makedirs(SIGNAL_DIR, exist_ok=True)
-            rec = {'path': path,
-                   'k': int(body.get('k') or 3),
-                   'fps': float(body.get('fps') or 30),
-                   'saved': time.strftime('%Y-%m-%d %H:%M:%S'),
-                   'rows': rows}
-            fn = footfix_file(path)
-            tmp = fn + '.part'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(rec, f, ensure_ascii=False, separators=(',', ':'))
-            os.replace(tmp, fn)
-            return self._json({'ok': True, 'file': os.path.basename(fn),
-                               'frames': len(rows)})
-        except Exception as e:
-            return self._json({'ok': False, 'error': str(e)})
 
     def api_pose_exp(self, q=None):
         """10s 姿态算法对比实验数据（由 pose_exp.py 生成）。"""
@@ -2518,9 +2361,6 @@ class Handler(BaseHTTPRequestHandler):
         path = self._b_path(b)
         if not path:
             return self._json({'error': '没有打开视频'}, 400)
-        pj = PEOPLE_JOBS.get(key_of(path))
-        if pj and pj.running:
-            return self._json({'error': '正在只重算人形，请先等它结束或点停止'}, 409)
         old = job_of(path)
         if old and not old._finished:
             if not kill_job(old):
@@ -2681,41 +2521,6 @@ class Handler(BaseHTTPRequestHandler):
             job.pause = False
         return self._json({'ok': True})
 
-    def api_people_rescan_start(self, b):
-        """只重算人形检测（框 + 骨架），跳过音频与地面活动。"""
-        path = self._b_path(b)
-        if not path:
-            return self._json({'error': '没有打开视频'}, 400)
-        job = job_of(path)
-        if job and not job._finished:
-            return self._json({'error': '正在机标，请先终止机标再重算人形'}, 409)
-        old = PEOPLE_JOBS.get(key_of(path))
-        if old and old.running:
-            return self._json({'error': '人形重算已经在跑'}, 409)
-        info = probe(path)
-        dur = float(info.get('duration') or 0)
-        if dur <= 1.0:
-            return self._json({'error': '拿不到视频时长'}, 400)
-        job = PeopleRescanJob(path, 0.0, dur)
-        PEOPLE_JOBS[key_of(path)] = job
-        job.start()
-        return self._json({'ok': True, 'duration': round(dur, 2)})
-
-    def api_people_rescan_status(self, q):
-        path = self._q_path(q)
-        job = PEOPLE_JOBS.get(key_of(path)) if path else None
-        if not job:
-            return self._json({'running': False, 'processed': 0, 'duration': 0,
-                               'progress': 0, 'error': None})
-        return self._json(job.status())
-
-    def api_people_rescan_stop(self, b=None):
-        path = self._b_path(b or {})
-        job = PEOPLE_JOBS.get(key_of(path)) if path else None
-        if job:
-            job.kill()
-        return self._json({'ok': True})
-
     def api_clear_auto(self, b=None):
         """清除当前视频的机标结果（机标回合 + 机标击球 + 扫描进度），保留人标。"""
         path = self._b_path(b or {})
@@ -2743,9 +2548,6 @@ class Handler(BaseHTTPRequestHandler):
         spbak = clear_cache_file(spec_png(path))
         spmbak = clear_cache_file(spec_meta(path))
         spcbak = clear_cache_file(spec_cols_file(path))
-        # 修正脚点（前端按 ID 平滑后的值，sig/footfix_<key>.json）同样是机标产物，
-        # 不清的话「清除」之后文件还在，下次打开又被读回来，跟界面不一致。
-        ffbak = clear_cache_file(footfix_file(path))
         with SPEC_LOCK:
             SPEC_MEM.pop(key_of(path), None)
         with STATE_LOCK:
@@ -2767,7 +2569,7 @@ class Handler(BaseHTTPRequestHandler):
                            'vhit_backup': vbak, 'ground_backup': gbak,
                            'signal_backup': sbak,
                            'spec_backup': spbak, 'spec_meta_backup': spmbak,
-                           'spec_cols_backup': spcbak, 'footfix_backup': ffbak})
+                           'spec_cols_backup': spcbak})
 
     def api_manual(self, b):
         path = self._b_path(b)

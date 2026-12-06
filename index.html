@@ -367,7 +367,6 @@
         <!-- 球落 / 球鞋 / 脚步三条轨道已按用户要求移除（代码保留，不再计算） -->
         <span><i class="sw" style="background:#6f7f9f"></i>声音频谱</span>
         <span title="俯视 48×96 二值变化区域面积（按位置加权、平方归一）"><i class="sw" style="background:#3b82f6"></i>地面活动（帧差）</span>
-        <span title="俯视光流 group 的活动分（紫色）"><i class="sw" style="background:#a855f7"></i>地面活动（位移）</span>
         <span id="lgProg" style="display:none"><i class="sw" style="background:#f5c518"></i>检测进度</span>
         <span style="color:#8b97a6;white-space:nowrap">空心正三角=发球画　空心倒三角=死球画　实心正三角=击球声</span>
       </div>
@@ -417,12 +416,8 @@
       <div class="grp">
         <div class="name">debug</div>
         <div class="row" style="flex-wrap:wrap;gap:4px 8px">
-          <!-- §2026-12-06 下线 YLP640 原始关键点（实验对比只用 +YLP320 / +YLP256）：
-               勾选框与时间轴轨道都撤掉，JS 那套按 i 循环的代码保留，需要时把下面一行取消注释即可
-          <label class="chk" title="第二步实验：YLP640 原始关键点"><input type="checkbox" id="dbgPose0"> YLP640</label>
-          -->
-          <label class="chk" title="第二步实验：每个框都用 YLP320 重算"><input type="checkbox" id="dbgPose1"> +YLP320</label>
-          <label class="chk" title="第二步实验：每个框都用 YLP256 重算"><input type="checkbox" id="dbgPose2"> +YLP256</label>
+          <label class="chk" title="第二步实验：每个框都用 YLP320 重算"><input type="checkbox" id="dbgPose0"> +YLP320</label>
+          <label class="chk" title="第二步实验：每个框都用 YLP256 重算"><input type="checkbox" id="dbgPose1"> +YLP256</label>
         </div>
         <!-- 放大镜：鼠标在播放画面上悬停时，在光标旁边显示局部放大图（同球场标定的放大镜，
              人形框/骨架、球场线这些叠加层一起放大）。倍率按「屏幕上看到的画面」算。 -->
@@ -442,33 +437,8 @@
           </select>
         </div>
         <div class="row">
-          <span class="hint">骨架平滑</span>
-          <select id="kptSmoothSel" title="显示端关键点时域平滑窗口（居中平均，不改落盘数据）"
-                  style="background:#252c35;color:#e6edf3;border:1px solid #3a4552;border-radius:4px;padding:2px 4px;font-size:12px">
-            <option value="0">关闭</option>
-            <option value="1">±1 帧</option>
-            <option value="2">±2 帧</option>
-            <option value="3" selected>±3 帧</option>
-            <option value="4">±4 帧</option>
-            <option value="5">±5 帧</option>
-            <option value="6">±6 帧</option>
-            <option value="7">±7 帧</option>
-            <option value="8">±8 帧</option>
-            <option value="9">±9 帧</option>
-            <option value="10">±10 帧</option>
-          </select>
-        </div>
-        <div class="row">
           <label class="chk" title="俯视 48×96 二值变化区域（低于噪声阈值=不动；深蓝色不透明）"><input type="checkbox" id="dbgDiffChk"> 地面活动（帧差）</label>
-          <span class="hint" id="peopleInfo"></span>
-        </div>
-        <div class="row">
-          <label class="chk" title="服务端俯视光流 group（紫色；边界=group 轮廓，箭头=位移方向与大小）"><input type="checkbox" id="dbgFlowChk"> 地面活动（位移）</label>
-        </div>
-        <div class="row" style="display:none">
-          <button id="peopleRescanBtn" title="只重算人形检测（框 + 骨架），跳过音频与地面活动；不动其他机标数据">只算人形</button>
-          <button id="peopleStopBtn" style="display:none">停止</button>
-          <span class="hint" id="peopleProg"></span>
+          <span class="hint" id="diffInfo"></span>
         </div>
       </div>
     </div>
@@ -544,14 +514,7 @@ const D = {
   autoLands: [],             // 机标球落（声音）瞬间（秒，升序）
   shoeC: [], shoeB: [], foot: [],   // 人标：球鞋·持续 / 球鞋·短促 / 脚步（点击轨道标注）
   autoShoeC: [], autoShoeB: [], autoFoot: [],   // 机标：同一批轨道上的算法结果（暗色）
-  galgo: 'people',           // 人员调试算法：people=人形检测 / ground=场地地面活动
-  gmov: [],                  // 场地活动分采样 [[时间, 0~1], ...]（服务端俯视光流）
   gdiff: [],                 // 俯视灰度差分 [[时间, 0~1], ...]（发球检测用）
-  gpeople: [],               // 人形检测 [[时间, [[x1,y1,x2,y2,概率], ...]], ...]
-  gpeopleRaw: [],            // 服务端第一步原始人形数据（第二步精修会覆盖 gpeople）
-  gtracks: null,             // 脚点追踪（按 ID 居中平滑后，画面轨迹用这份）
-  gtracksRaw: null,          // 同上的原始值（未平滑，debug / 落盘用，不覆盖）
-  gfoot: [],                 // 每帧脚点超限统计 [时间, 最大步长, 超限数]
   pexp: null,                // 10s 姿态实验数据（pose_exp_results.json）
   vtracks: null,             // 姿态实验各变体的脚点追踪缓存 {key: {tracks, foot}}
   gonsets: [],               // 场地活动发球：[[时间, 分数, 活动强度], ...]
@@ -1350,15 +1313,10 @@ video.addEventListener('durationchange', syncTimeBar);
    远区/近区由「左边线 + 右边线 + 球网投影 + 近/远底线」求交后派生。 */
 const roiCv = $('roiCv'), roiCtx = roiCv.getContext('2d');
 const dbgCv = $('dbgCv'), dbgCtx = dbgCv.getContext('2d');
-let peopleData = [], peopleBusy = false, peopleLastAt = 0;
 const capCv = document.createElement('canvas');
 const capCtx = capCv.getContext('2d');
 /* ---------- 场地地面活动：服务端俯视光流，前端只读曲线与 group ---------- */
 // 「场地活动」由服务端扫描算出（俯视光流的 group 聚类），前端只读 /api/ground。
-const GR_W = 120, GR_H = 264;      // 俯视网格（与 rally_stream 的 GR_W/GR_H 一致，1 格约 5 cm）
-const GR_ARROW_K = 6;              // 位移箭头放大倍数
-let gGroups = [];                  // [[t, [[x0,y0,x1,y1,cx,cy,dx,dy,分,面积], ...]], ...]
-let gTimer = null;                 // 兼容旧引用（现在不再需要定时采样）
 
 // 帧差热区：只用于「地面活动（帧差）」叠加层的显示，分数仍以服务端为准
 const gCv = document.createElement('canvas');
@@ -1693,85 +1651,17 @@ function signedDistPoly(pt, poly){
   }
   return inside ? best : -best;
 }
-function drawPeople(){
+function drawDbgOverlay(){
   if (dbgCv.style.display === 'none') return;
   const w = dbgCv.clientWidth, h = dbgCv.clientHeight;
   dbgCtx.clearRect(0, 0, w, h);
   if (DBG.diff) drawDiffHeat(w, h);
-  if (DBG.flow) drawGroundGroups(w, h);
   drawPoseExp(w, h);
   drawDbgLegend(w, h);
 }
 /* COCO 17 关键点连线（0 鼻 1/2 眼 3/4 耳 5/6 肩 7/8 肘 9/10 腕 11/12 髋 13/14 膝 15/16 踝） */
 const KPT_EDGES = [[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],
                    [5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
-/* 显示端骨架平滑：在最近检测帧前后各取 2 帧，按检测框位置匹配同一个人，
-   对每个关键点做置信度加权平均（居中窗口，不引入时间滞后）。只影响绘制，不改落盘数据。 */
-function personMatchScore(a, b){
-  const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
-  const x2 = Math.min(a[2], b[2]), y2 = Math.min(a[3], b[3]);
-  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
-  const aa = Math.max(1e-6, (a[2] - a[0]) * (a[3] - a[1]));
-  const bb = Math.max(1e-6, (b[2] - b[0]) * (b[3] - b[1]));
-  const iou = inter / (aa + bb - inter);
-  const dx = (a[0] + a[2] - b[0] - b[2]) / 2;
-  const dy = (a[1] + a[3] - b[1] - b[3]) / 2;
-  const s = Math.max(1e-4, (a[3] - a[1] + b[3] - b[1]) / 2);
-  const dist = Math.hypot(dx, dy) / s;
-  return iou + 0.35 * Math.max(0, 1.2 - dist);
-}
-function matchPersonInRows(rows, p){
-  let best = null, bs = 0.10;
-  for (const q of (rows || [])){
-    if (!q || q.length < 5 + 17 * 3) continue;
-    const sc = personMatchScore(p, q);
-    if (sc > bs){ bs = sc; best = q; }
-  }
-  return best;
-}
-function kptSmoothK(){
-  const el = $('kptSmoothSel');
-  const v = el ? parseInt(el.value, 10) : 2;
-  return isNaN(v) ? 2 : v;
-}
-function smoothKpts(ng, p){
-  const list = D.gpeople || [];
-  if (ng.idx == null || !p || p.length < 5 + 17 * 3) return null;
-  const K = kptSmoothK();
-  if (K <= 0) return null;
-  const WT = [];
-  for (let k = -K; k <= K; k++) WT.push(K + 1 - Math.abs(k));
-  const maxDt = Math.max(0.2, (K + 2) / 30);   // 窗口越大允许的邻帧时间差越大；数据稀疏时仍不跨秒混合
-  const sx = new Float64Array(17), sy = new Float64Array(17);
-  const sw = new Float64Array(17), swt = new Float64Array(17);
-  let used = 0;
-  for (let k = -K; k <= K; k++){
-    const row = list[ng.idx + k];
-    if (!row) continue;
-    if (Math.abs(row[0] - ng.t) > maxDt) continue;
-    const q = (k === 0) ? p : matchPersonInRows(row[1], p);
-    if (!q) continue;
-    const w = WT[k + K];
-    used++;
-    for (let j = 0; j < 17; j++){
-      const c = q[7 + j * 3];
-      if (!(c > 0.02)) continue;
-      sx[j] += q[5 + j * 3] * c * w;
-      sy[j] += q[6 + j * 3] * c * w;
-      sw[j] += c * w;
-      swt[j] += w;
-    }
-  }
-  if (!used) return null;
-  const out = new Array(51).fill(0);
-  for (let j = 0; j < 17; j++){
-    if (swt[j] <= 0) continue;
-    out[j * 3] = sx[j] / sw[j];
-    out[j * 3 + 1] = sy[j] / sw[j];
-    out[j * 3 + 2] = sw[j] / swt[j];
-  }
-  return out;
-}
 /* 人形检测行格式：[x1,y1,x2,y2,分数, 17×（x,y,置信度）...]；
    关键点按置信度淡出，低置信度的点/线不画出来污染画面。 */
 function drawSkeleton(w, h, p, kp, color){
@@ -1798,57 +1688,6 @@ function drawSkeleton(w, h, p, kp, color){
     dbgCtx.beginPath(); dbgCtx.arc(u[0], u[1], 2.2, 0, Math.PI * 2); dbgCtx.fill();
   }
   dbgCtx.globalAlpha = 1;
-}
-function drawPersonBoxes(w, h){
-  let ground = null;
-  try{
-    const zones = courtZones();
-    const vol = zones ? courtVolume(zones) : null;
-    ground = vol ? vol.ground : null;
-  }catch(e){ ground = null; }
-  const ng = nearestPeople();
-  for (const p of (ng.list || [])){
-    drawSkeleton(w, h, p, smoothKpts(ng, p));
-    const x1 = p[0] * w, y1 = p[1] * h, x2 = p[2] * w, y2 = p[3] * h;
-    const pt = footOfOrBottom(p);
-    const inside = ground ? pointInPoly(pt, ground) : null;
-    const dist = ground ? signedDistPoly(pt, ground) : 0;
-    const prob = ground ? 1 / (1 + Math.exp(-dist / 0.012)) : null;
-    const col = '#ff9f43';
-    /* 场内概率用透明度表达：越在场地里越不透明（不再写「场内 100%」文字） */
-    const alpha = prob === null ? 0.9 : Math.max(0.15, Math.min(1, 0.15 + 0.85 * prob));
-    dbgCtx.globalAlpha = alpha;
-    dbgCtx.strokeStyle = col;
-    dbgCtx.lineWidth = inside === true ? 3 : 1.5;
-    dbgCtx.setLineDash(inside === true ? [] : [5, 4]);
-    dbgCtx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-    dbgCtx.setLineDash([]);
-    const fx = pt[0] * w, fy = pt[1] * h;
-    dbgCtx.beginPath();
-    dbgCtx.moveTo(fx - 5, fy - 9);
-    dbgCtx.lineTo(fx + 5, fy - 9);
-    dbgCtx.lineTo(fx, fy);
-    dbgCtx.closePath();
-    dbgCtx.fillStyle = col; dbgCtx.fill();
-    dbgCtx.strokeStyle = '#000'; dbgCtx.lineWidth = 1.2; dbgCtx.stroke();
-    dbgCtx.font = '12px "Segoe UI",sans-serif';
-    dbgCtx.textBaseline = 'bottom';
-    dbgCtx.fillStyle = col;
-    let tid = null;
-    try{
-      ensurePeopleTracks();
-      const tr = ((D.gtracks && D.gtracks[ng.idx] && D.gtracks[ng.idx][1]) || [])
-        .find(q => q[4] === p);
-      if (tr) tid = tr[0];
-    }catch(_){}
-    dbgCtx.globalAlpha = 1;
-    if (tid != null){
-      dbgCtx.font = 'bold 16px "Segoe UI",sans-serif';
-      dbgCtx.fillStyle = col;
-      dbgCtx.fillText('#' + tid, x1 + 2, y1 > 22 ? y1 - 3 : y2 + 19);
-    }
-    dbgCtx.globalAlpha = 1;
-  }
 }
 /* ---------- 脚点轨迹：物理约束跟踪（脚点口径见 footPtOf §27，米制位移上限 0.4 m/帧=12 m/s） ---------- */
 /* 脚点（唯一入口，口径见《人形检测任务书》§27，三步，不许改）：
@@ -1892,12 +1731,6 @@ function footPtOf(p){
   }
   const ty = b[3] - a;
   return [tx, ty];
-}
-/* 数据不完整时的退化：帧数组的脚点，失败就退回「框底中点」，保证绘制不中断 */
-function footOfOrBottom(p){
-  const q = footPtOf(p);
-  if (q) return q;
-  return [(p[0] + p[2]) / 2, p[3]];
 }
 function inv3(H){
   const a = H[0][0], b = H[0][1], c = H[0][2], d = H[1][0], e = H[1][1],
@@ -2111,91 +1944,6 @@ function trackRows(rows, measureOf){
   }
   return {tracks: out, foot};
 }
-/* ---------- 脚点平滑（按追踪器 ID 分组，居中三角加权） ----------
-   窗口 2K+1 = 7 点（K=3，±3 帧 = ±100 ms @30fps）。
-   为什么用 7 点：文献默认值就是 fps/10 取奇数（animovement），生物力学滤波窗 0.11 s
-   也折算到 3–7 点；30 帧（1 s）窗口在文献里是给「动作识别分类」用的，不是轨迹平滑。
-   为什么按 ID 不按框邻近：遮挡/换人时 ID 不变，历史仍是同一个人，不会把别人的脚点
-   平均进来（任务书 §23.9）。中间断帧不跨过去取，权重自然减少，等价于窗口缩小。 */
-const FOOT_SMOOTH_K = 3;
-function smoothTracksById(tracks, K){
-  if (!tracks || !tracks.length || !(K > 0)) return tracks;
-  const WT = [];
-  for (let k = -K; k <= K; k++) WT.push(K + 1 - Math.abs(k));
-  const byId = new Map();                    // id -> Map(帧号 -> [x, y])
-  for (let i = 0; i < tracks.length; i++){
-    for (const e of (tracks[i][1] || [])){
-      let m = byId.get(e[0]);
-      if (!m){ m = new Map(); byId.set(e[0], m); }
-      m.set(i, [e[1], e[2]]);
-    }
-  }
-  const out = tracks.map(r => [r[0], (r[1] || []).map(e => e.slice())]);
-  for (const [id, m] of byId){
-    for (const i of m.keys()){
-      let sx = 0, sy = 0, sw = 0;
-      for (let k = -K; k <= K; k++){
-        const q = m.get(i + k);
-        if (!q) continue;
-        const w = WT[k + K];
-        sx += q[0] * w; sy += q[1] * w; sw += w;
-      }
-      if (sw <= 0) continue;
-      for (const e of out[i][1]){
-        if (e[0] === id){ e[1] = sx / sw; e[2] = sy / sw; break; }
-      }
-    }
-  }
-  return out;
-}
-/* 把「原始 + 修正」两份脚点存到服务端（sig/footfix_<hash>.json），供 debug 对比。
-   原始值不覆盖、不删除；同一份结果不重复发。 */
-let _footFixKey = '';
-function saveFootFix(){
-  /* 整段 try 住：落盘是 debug 附属功能，长视频（1 h）这份 JSON 能到几 MB，
-     stringify 万一抛异常不能把渲染链（ensurePeopleTracks）带崩。 */
-  try{
-    if (!D.path || !D.gtracksRaw || !D.gtracksRaw.length) return;
-    const raw = D.gtracksRaw, fix = D.gtracks || [];
-    const rows = raw.map((r, i) => {
-      const fm = new Map(((fix[i] && fix[i][1]) || []).map(e => [e[0], e]));
-      return [r[0], (r[1] || []).map(e => {
-        const f = fm.get(e[0]);
-        return f ? [e[0], e[1], e[2], f[1], f[2]] : [e[0], e[1], e[2], e[1], e[2]];
-      })];
-    });
-    const n = rows.reduce((a, r) => a + (r[1] || []).length, 0);
-    const key = D.path + '|' + rows.length + '|' + n + '|' + FOOT_SMOOTH_K;
-    if (key === _footFixKey) return;
-    _footFixKey = key;
-    fetch(apiUrl('/api/footfix'), {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({path: D.path, k: FOOT_SMOOTH_K, fps: 30, rows}),
-    }).catch(() => { _footFixKey = ''; });
-  }catch(e){ _footFixKey = ''; }
-}
-function ensurePeopleTracks(){
-  if (D.gtracks && !D.gtracksDirty) return;
-  D.gtracks = []; D.gtracksRaw = []; D.gfoot = []; D.gtracksDirty = false;
-  const rows = D.gpeople || [];
-  if (!rows.length) return;
-  const Hi = courtTrackerHi(); if (!Hi) return;
-  const measure = p => {
-    if (!p || p.length < 5) return null;
-    const ft = footOfOrBottom(p);
-    const fx = ft[0], fy = ft[1];
-    const q = applyH(Hi, fx, fy);
-    if (!q || !isFinite(q[0]) || !isFinite(q[1])) return null;
-    if (q[0] < -12 || q[0] > 18 || q[1] < -12 || q[1] > 26) return null;
-    return {f: q, w: (p[2] - p[0]) * 640, h: (p[3] - p[1]) * 360, ix: fx, iy: fy,
-            box: [p[0], p[1], p[2], p[3]]};
-  };
-  const r = trackRows(rows, measure);
-  D.gtracksRaw = r.tracks;                          // 原始脚点：debug / 落盘，不改
-  D.gtracks = smoothTracksById(r.tracks, FOOT_SMOOTH_K);   // 画面上用修正值
-  D.gfoot = r.foot;
-  saveFootFix();
-}
 /* 第二步实验变体的脚点追踪：每个变体各算一套，互不混用（脚点口径同 footPtOf）。 */
 function ensureVariantTracks(key){
   if (!D.pexp || !D.pexp.people) return null;
@@ -2218,58 +1966,6 @@ function ensureVariantTracks(key){
   if (!D.vtracks) D.vtracks = {};
   D.vtracks[key] = r;
   return r;
-}
-function drawTracks(w, h){
-  ensurePeopleTracks();
-  const rows = D.gtracks || [];
-  if (!rows.length) return;
-  const ng = nearestPeople();
-  const idx = ng && ng.idx != null ? ng.idx : -1;
-  if (idx < 0 || !rows[idx]) return;
-  const cur = rows[idx][1] || [];
-  const TRAIL = 60, DOT_R = 4, LINE_W = DOT_R * 2;
-  for (const [id, fx, fy, viol] of cur){
-    const pts = [];                       // [x, y, 是否超限]
-    for (let k = Math.max(0, idx - TRAIL); k <= idx; k++){
-      const e = (rows[k] && rows[k][1] || []).find(q => q[0] === id);
-      if (e) pts.push([e[1] * w, e[2] * h, !!e[3]]);
-    }
-    const col = TRACK_COLORS[(id - 1) % TRACK_COLORS.length];
-    /* 轨迹线宽与普通圆点直径一致；透明度从最旧一帧的 0 渐变到当前帧的 1 */
-    const span = Math.max(1, pts.length - 1);
-    for (let k = 1; k < pts.length; k++){
-      dbgCtx.globalAlpha = k / span;
-      dbgCtx.strokeStyle = col; dbgCtx.lineWidth = LINE_W;
-      dbgCtx.beginPath(); dbgCtx.moveTo(pts[k - 1][0], pts[k - 1][1]);
-      dbgCtx.lineTo(pts[k][0], pts[k][1]); dbgCtx.stroke();
-    }
-    /* 历史红大点保留在残影里，不随当前帧消失 */
-    for (let k = 0; k < pts.length - 1; k++){
-      if (!pts[k][2]) continue;
-      dbgCtx.globalAlpha = k / span;
-      dbgCtx.beginPath(); dbgCtx.arc(pts[k][0], pts[k][1], 9, 0, Math.PI * 2);
-      dbgCtx.fillStyle = 'rgba(255,59,48,.95)'; dbgCtx.fill();
-      dbgCtx.strokeStyle = '#fff'; dbgCtx.lineWidth = 2; dbgCtx.stroke();
-      dbgCtx.fillStyle = '#fff'; dbgCtx.font = 'bold 11px "Segoe UI",sans-serif';
-      dbgCtx.textAlign = 'center'; dbgCtx.textBaseline = 'middle';
-      dbgCtx.fillText('!', pts[k][0], pts[k][1] + 1);
-    }
-    const q = pts.length ? pts[pts.length - 1] : [fx * w, fy * h];
-    dbgCtx.globalAlpha = 1;
-    if (viol){
-      dbgCtx.beginPath(); dbgCtx.arc(q[0], q[1], 9, 0, Math.PI * 2);
-      dbgCtx.fillStyle = 'rgba(255,59,48,.95)'; dbgCtx.fill();
-      dbgCtx.strokeStyle = '#fff'; dbgCtx.lineWidth = 2; dbgCtx.stroke();
-      dbgCtx.fillStyle = '#fff'; dbgCtx.font = 'bold 11px "Segoe UI",sans-serif';
-      dbgCtx.textAlign = 'center'; dbgCtx.textBaseline = 'middle';
-      dbgCtx.fillText('!', q[0], q[1] + 1);
-    } else {
-      dbgCtx.beginPath(); dbgCtx.arc(q[0], q[1], DOT_R, 0, Math.PI * 2);
-      dbgCtx.fillStyle = col; dbgCtx.fill();
-      dbgCtx.strokeStyle = '#000'; dbgCtx.lineWidth = 1.2; dbgCtx.stroke();
-    }
-  }
-  dbgCtx.globalAlpha = 1;
 }
 function poseRowAt(list, t){
   if (!list || !list.length) return null;
@@ -2404,9 +2100,8 @@ async function ensurePoseExp(){
     D.pexpWrist = null;
     D.vtracks = {};
     ensurePoseWrist();
-    applyPoseRefined();
     draw();
-    drawPeople();
+    drawDbgOverlay();
   }catch(e){ D.pexpFailed = true; toast('姿态实验数据加载失败：' + e.message); }
   finally{ _pexpLoading = false; }
 }
@@ -2479,24 +2174,12 @@ function upsertByT(arr, t, val, tol){
 }
 function applyGroundRows(rows){
   if (!Array.isArray(rows) || !rows.length) return;
-  let addedSd = false, peopleTouched = false;
+  let addedSd = false;
   for (const r of rows){
     const t = +(r && r[0]);
     if (!isFinite(t)) continue;
-    upsertByT(D.gmov, t, +(r[1]) || 0, 5e-4);
-    const groups = r[2];
-    if (Array.isArray(groups) && groups.length) upsertByT(gGroups, t, groups, 5e-4);
     const sd = r[3];
     if (sd != null && isFinite(sd)){ upsertByT(D.gdiff, t, +sd, 5e-4); addedSd = true; }
-    const people = r[4];
-    if (Array.isArray(people)){
-      upsertByT(D.gpeopleRaw, t, people, 5e-4);
-      peopleTouched = true;
-    }
-  }
-  if (peopleTouched){
-    applyPoseRefined();
-    D.gtracksDirty = true;
   }
   if (addedSd){
     D.gonsets = computeGroundServes(D.gdiff);
@@ -2504,50 +2187,14 @@ function applyGroundRows(rows){
     gateAutoRounds();
   }
 }
-/* 第二步精修数据（框+关键点）存在时，按帧取代第一步；优先 +320，回退 +256。 */
-function applyPoseRefined(){
-  const raw = D.gpeopleRaw || [];
-  if (!raw.length) return;
-  const P = (D.pexp && D.pexp.people) || null;
-  let ref = P ? (P.ylp640_320 || null) : null;
-  if ((!ref || !ref.length) && P) ref = P.ylp640_256 || null;
-  if (!ref || !ref.length){
-    D.gpeople = raw;
-    D.gtracksDirty = true;
-    return;
-  }
-  const flat = list => (list || []).map(p => {
-    const row = [p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], p.score || 0];
-    for (const q of (p.kpts || [])) row.push(q[0], q[1], q[2]);
-    return row;
-  });
-  const times = ref.map(r => r[0]);
-  let j = 0;
-  D.gpeople = raw.map(r => {
-    const t = r[0];
-    while (j + 1 < times.length &&
-           Math.abs(times[j + 1] - t) <= Math.abs(times[j] - t)) j++;
-    if (j < times.length && Math.abs(times[j] - t) <= 0.017 &&
-        Array.isArray(ref[j][1])){
-      return [t, flat(ref[j][1])];
-    }
-    return r;
-  });
-  D.gtracksDirty = true;
-}
 /* ---------- 场地地面活动（服务端俯视光流 + group 聚类） ---------- */
 async function loadGround(){
   if (!D.path) return;
   try{
     const j = await (await fetch(apiUrl('/api/ground'))).json();
     if (!j) return;
-    const sc = Array.isArray(j.score) ? j.score : [];
-    D.gmov = sc.map(p => [p[0], p[1]]);
     D.gdiff = (Array.isArray(j.sdiff) ? j.sdiff : []).map(p => [p[0], p[1]]);
     _g10 = null;   // 新文件/新数据：丢掉 10 Hz 缓存
-    gGroups = Array.isArray(j.groups) ? j.groups : [];
-    D.gpeopleRaw = Array.isArray(j.people) ? j.people : [];
-    applyPoseRefined();
     D.groundStats = j.stats || {};
     D.groundHint = j.hint || '';
     // 发球检测用俯视灰度差分：光流对发球前的准备动作太敏感，静默特征弱得多
@@ -2555,7 +2202,7 @@ async function loadGround(){
     D.gdeads = computeGroundDead(D.gdiff, D.gonsets, D.ahitsConf || D.ahits);
     gateAutoRounds();
     renderList(); renderDetMemo();     // 门控会改 D.auto，列表/摘要要跟着刷新
-    if (D.gmov.length) draw();
+    draw();
   }catch(e){}
 }
 
@@ -2895,40 +2542,13 @@ function computeGroundServes(hist){
 }
 
 
-/* 当前时刻最近的 group 帧（服务端 10 Hz，按时间升序）。 */
-function nearestGroups(t){
-  if (!gGroups.length) return { t: null, list: [] };
-  let lo = 0, hi = gGroups.length - 1;
-  while (lo < hi){
-    const mid = (lo + hi) >> 1;
-    if (gGroups[mid][0] < t) lo = mid + 1; else hi = mid;
-  }
-  let best = lo;
-  if (best > 0 && Math.abs(gGroups[best - 1][0] - t) < Math.abs(gGroups[best][0] - t)) best--;
-  return { t: gGroups[best][0], list: gGroups[best][1] || [] };
-}
 
 /* 热区反向投影：把 48×96 活动热区按 24×48 块贴回球场梯形（半透明） */
-/* 当前时刻最近的人形检测帧（服务端每帧）。 */
-function nearestPeople(){
-  const list = D.gpeople || [];
-  if (!list.length) return { t: null, list: [] };
-  const t = video.currentTime || 0;
-  let lo = 0, hi = list.length - 1;
-  while (lo < hi){
-    const mid = (lo + hi) >> 1;
-    if (list[mid][0] < t) lo = mid + 1; else hi = mid;
-  }
-  let best = lo;
-  if (best > 0 && Math.abs(list[best - 1][0] - t) < Math.abs(list[best][0] - t)) best--;
-  return { t: list[best][0], list: list[best][1] || [], idx: best };
-}
 
 /* debug 层图例（颜色避开红色场地线）。 */
 function drawDbgLegend(w, h){
   const rows = [];
   if (DBG.diff) rows.push(['#1d4ed8', '地面活动（帧差）：深蓝色 = 变化面积']);
-  if (DBG.flow) rows.push(['#a855f7', '地面活动（位移）：紫色 = group 轮廓与位移方向']);
   for (const i of POSE_ON){
     if (DBG.pose[i]) rows.push([POSE_META[i].color, POSE_META[i].label + '：第二步实验骨架/框/脚点']);
   }
@@ -3008,65 +2628,6 @@ function drawVhitDebug(w, h){
   dbgCtx.fillText('击球画 ' + (sc == null || !isFinite(sc) ? '--' : sc.toFixed(2)) +
                   (ev ? '   峰 ' + (+ev[1]).toFixed(2) + ' @ ' + fmt(ev[0]) : ''),
                   bx, by + bh + 4);
-  dbgCtx.restore();
-}
-
-/* 位移 group 反向投影：group 真轮廓填充+描边同色，紫色越深=group 分越大；
-   中心箭头=位移方向，粗细也随 group 分。 */
-function drawGroundGroups(w, h){
-  const zone = courtZones();
-  if (!zone) return;
-  const Hg = homographyFromCourt(zone);
-  if (!Hg) return;
-  const items = nearestGroups(video.currentTime || 0).list;
-  if (!items.length) return;
-  const toImg = (px, py) => {
-    const p = applyH(Hg, px / GR_W * COURT_W, py / GR_H * COURT_L);
-    return p ? [p[0] * w, p[1] * h] : null;
-  };
-  let maxS = 1;
-  for (const g of items) maxS = Math.max(maxS, g[5] || 0);
-  dbgCtx.save();
-  for (const g of items){
-    const contour = g[0] || [];
-    const cx = g[1], cy = g[2], dx = g[3], dy = g[4], score = g[5] || 0;
-    const r = Math.max(0, Math.min(1, score / maxS));
-    // 深浅：group 分越大 → 紫色越深、越不透明；填充与边界同一色
-    const light = (72 - 34 * r).toFixed(0);
-    const fillCol = 'hsla(270,88%,' + light + '%,' + (0.12 + 0.40 * r).toFixed(2) + ')';
-    const lineCol = 'hsla(270,88%,' + light + '%,' + (0.42 + 0.55 * r).toFixed(2) + ')';
-    if (contour.length >= 3){
-      dbgCtx.beginPath();
-      let started = false;
-      for (const pt of contour){
-        const q = toImg(pt[0], pt[1]);
-        if (!q){ started = false; continue; }
-        if (!started){ dbgCtx.moveTo(q[0], q[1]); started = true; }
-        else dbgCtx.lineTo(q[0], q[1]);
-      }
-      dbgCtx.closePath();
-      dbgCtx.fillStyle = fillCol;
-      dbgCtx.fill();
-      dbgCtx.strokeStyle = lineCol;
-      dbgCtx.lineWidth = 1.2 + 1.4 * r;
-      dbgCtx.stroke();
-    }
-    const p0 = toImg(cx, cy);
-    const p1 = toImg(cx + dx * 6, cy + dy * 6);
-    if (!p0 || !p1) continue;
-    dbgCtx.strokeStyle = lineCol;
-    dbgCtx.lineWidth = 1.4 + 2.0 * r;
-    dbgCtx.beginPath(); dbgCtx.moveTo(p0[0], p0[1]); dbgCtx.lineTo(p1[0], p1[1]); dbgCtx.stroke();
-    if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 3){
-      const ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]), ah = 5 + 3 * r;
-      dbgCtx.beginPath();
-      dbgCtx.moveTo(p1[0], p1[1]);
-      dbgCtx.lineTo(p1[0] - ah * Math.cos(ang - 0.4), p1[1] - ah * Math.sin(ang - 0.4));
-      dbgCtx.lineTo(p1[0] - ah * Math.cos(ang + 0.4), p1[1] - ah * Math.sin(ang + 0.4));
-      dbgCtx.closePath();
-      dbgCtx.fillStyle = lineCol; dbgCtx.fill();
-    }
-  }
   dbgCtx.restore();
 }
 
@@ -3152,12 +2713,12 @@ function refreshPeople(force){
     const d = Math.abs(tt - t);
     if (d < bd){ bd = d; scv = s; }
   }
-  $('peopleInfo').textContent = scv == null ? '' : '帧差分 ' + Math.round(scv * 100) + '%';
-  drawPeople();
+  $('diffInfo').textContent = scv == null ? '' : '帧差分 ' + Math.round(scv * 100) + '%';
+  drawDbgOverlay();
 }
 function roiLayout(){
   dbgLayout();
-  if (!roiVisible()){ roiCv.style.display = 'none'; drawPeople(); return; }
+  if (!roiVisible()){ roiCv.style.display = 'none'; drawDbgOverlay(); return; }
   const r = video.getBoundingClientRect();
   const s = $('stage').getBoundingClientRect();
   roiCv.style.display = 'block';
@@ -3170,7 +2731,7 @@ function roiLayout(){
   roiCv.height = Math.max(1, Math.round(r.height * dpr));
   roiCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   roiDraw(r.width, r.height);
-  drawPeople();
+  drawDbgOverlay();
 }
 function roiPoly(pts, w, h){
   roiCtx.beginPath();
@@ -3640,31 +3201,27 @@ if (_csc){
     roiLayout();
   };
 }
-// debug 叠加层各自独立：人形检测 / 地面活动（帧差）/ 地面活动（位移）/ 5 种姿态实验
+// debug 叠加层各自独立：地面活动（帧差）/ 两个第二步姿态实验变体
 const POSE_META = [
   // lane：时间轴左侧标签（PADL=78px 宽，写全称会被裁掉，所以只用短名）
-  // off: true = 不再显示勾选框、不画时间轴轨道、不做任何计算（腕速/追踪）。
-  //   §2026-12-06 用户要求下线 YLP640 原始关键点（与 +YLP320 / +YLP256 对比用不上它）；
-  //   条目和下面的绘图代码全部保留，把 off 改成 false 就恢复。
-  {key: 'ylp640', label: '人形YLP640', lane: 'YLP640', short: '640', color: '#ff9f43', off: true},
   {key: 'ylp640_320', label: '人形YLP640+YLP320', lane: '+YLP320', short: '320', color: '#22d3ee'},
   {key: 'ylp640_256', label: '人形YLP640+YLP256', lane: '+YLP256', short: '256', color: '#60a5fa'},
 ];
 // 实际启用的姿态实验变体下标（geom 画几条轨道、哪几个叠加层、算哪几份腕速都看它）
 const POSE_ON = POSE_META.map((m, i) => i).filter(i => !POSE_META[i].off);
-const DBG = { diff: false, flow: false, vhit: false, pose: [false, false, false] };
-function dbgAny(){ return DBG.diff || DBG.flow || DBG.pose.some(Boolean); }
+const DBG = { diff: false, vhit: false, pose: [false, false] };
+function dbgAny(){ return DBG.diff || DBG.pose.some(Boolean); }
 function saveDbg(){
   try{ localStorage.setItem('tl.dbg', JSON.stringify(DBG)); }catch(_){}
 }
 function applyPeopleAlgo(){
   if (!dbgAny()){ dbgCv.style.display = 'none'; return; }
   dbgLayout();
-  if (DBG.diff || DBG.flow) loadGround();
+  if (DBG.diff) loadGround();
   if (DBG.pose.some(Boolean)) ensurePoseExp();
-  drawPeople();
+  drawDbgOverlay();
 }
-for (const [key, id] of [['diff', 'dbgDiffChk'], ['flow', 'dbgFlowChk']]){
+for (const [key, id] of [['diff', 'dbgDiffChk']]){
   const el = $(id);
   if (!el) continue;
   try{
@@ -3678,7 +3235,7 @@ for (const [key, id] of [['diff', 'dbgDiffChk'], ['flow', 'dbgFlowChk']]){
     applyPeopleAlgo();
   };
 }
-for (let i = 0; i < 3; i++){
+for (let i = 0; i < POSE_META.length; i++){
   // 已下线的变体没有勾选框 → el 为 null，DBG.pose[i] 保持 false（localStorage 里的旧勾选也一并作废）
   const el = $('dbgPose' + i);
   if (!el) { if (POSE_META[i] && POSE_META[i].off) DBG.pose[i] = false; continue; }
@@ -3695,71 +3252,15 @@ for (let i = 0; i < 3; i++){
   };
 }
 if (dbgAny()) applyPeopleAlgo();
-/* 「只算人形」：只重算框 + 骨架，跳过音频与地面活动，进度显示在 debug 面板。 */
-let peopleScanTimer = null;
-async function peopleScanPoll(){
-  if (!D.path) return;
-  try{
-    const j = await (await fetch('/api/people/rescan/status?path=' +
-      encodeURIComponent(D.path))).json();
-    if (j.running){
-      $('peopleProg').textContent = Math.round((j.progress || 0) * 100) + '%';
-      $('peopleStopBtn').style.display = '';
-      peopleScanTimer = setTimeout(peopleScanPoll, 1000);
-      return;
-    }
-    peopleScanTimer = null;
-    $('peopleStopBtn').style.display = 'none';
-    $('peopleProg').textContent = j.error ? ('失败：' + j.error) : '完成';
-    if (!j.error){ loadGround(); draw(); }
-    setTimeout(() => { if (!peopleScanTimer) $('peopleProg').textContent = ''; }, 6000);
-  }catch(e){
-    peopleScanTimer = setTimeout(peopleScanPoll, 2000);
-  }
-}
-$('peopleRescanBtn').onclick = async () => {
-  if (!D.path) return toast('先打开视频');
-  if (peopleScanTimer) return toast('人形重算已经在跑');
-  try{
-    const r = await fetch('/api/people/rescan', {method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({path: D.path})});
-    const j = await r.json();
-    if (!r.ok || j.error) return toast(j.error || '启动失败');
-    $('peopleProg').textContent = '0%';
-    $('peopleStopBtn').style.display = '';
-    toast('开始只重算人形检测');
-    peopleScanPoll();
-  }catch(e){ toast('启动失败：' + e.message); }
-};
-$('peopleStopBtn').onclick = async () => {
-  try{
-    await fetch('/api/people/rescan/stop', {method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({path: D.path})});
-    toast('已停止人形重算');
-  }catch(e){}
-};
-/* 骨架平滑窗口：记住选择，改完立即重绘 debug 叠加层 */
-(function(){
-  const sel = $('kptSmoothSel');
-  const saved = localStorage.getItem('tl.kptSmooth');
-  if (saved != null) sel.value = saved;
-  sel.onchange = () => {
-    localStorage.setItem('tl.kptSmooth', sel.value);
-    if (dbgAny()) drawPeople();
-  };
-})();
 // 叠加层跟随视频逐帧刷新：data 是服务端 10 Hz，但重绘按屏幕帧率走，
 // 每一帧都显示热区；暂停时也保持最后一帧的热区，避免闪烁。
 (function dbgFrameLoop(){
-  if (dbgAny() && !video.seeking) drawPeople();
+  if (dbgAny() && !video.seeking) drawDbgOverlay();
   requestAnimationFrame(dbgFrameLoop);
 })();
 // 场地线改为纯手工标定（自动检测已移除）
 $('courtEditBtn').onclick = () => setCourtEdit(!courtEdit);
 video.addEventListener('loadedmetadata', () => {
-  peopleData = []; D.gscore = null;
   loadGround();
   roiLayout(); refreshPeople(true);
 });
@@ -4877,12 +4378,8 @@ $('clearAutoBtn').onclick = async () => {
     /* 「击球画」「机标击球」「声音频谱」也是机标产物：服务端把离线缓存
        （sig/vhit_*.json、sig/spec_*.png/.json）挪成 .bak，这里同步清本地。 */
     D.vscore = []; D.vevents = []; D.vhitStats = {}; D.vhitHint = '';
-    D.gmov = []; D.gdiff = []; D.gonsets = []; D.gdeads = []; D.gscore = null; gGroups = [];
+    D.gdiff = []; D.gonsets = []; D.gdeads = [];
     _g10 = null;
-    D.gpeople = [];
-    D.gpeopleRaw = [];
-    D.gtracks = null; D.gtracksRaw = null; D.gtracksDirty = true; D.gfoot = [];
-    _footFixKey = '';        // 清完允许再存一次（服务端那份已挪成 .bak）
     D.vtracks = null;
     D.groundStats = {}; D.groundHint = '';
     D.specImg = null; D.specCols = 0; D.specDur = 0;
@@ -5451,7 +4948,6 @@ function geom(){
   g.px = [];
   for (const i of POSE_ON){ g.px.push({y, h: 32, idx: i}); y += 32 + gap; }
   g.gdiff = {y, h: 16}; y += 16 + gap;
-  g.gflow = {y, h: 16}; y += 16 + gap;
   g.spec = {y, h: 60}; y += 60 + 4;
   g.axis = y;
   return g;
@@ -5786,38 +5282,6 @@ function drawComboLane(lane){
   }
 }
 
-function drawPeopleLane(lane){
-  laneBg(lane, '人形检测');
-  const list = D.gpeople || [];
-  const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
-  if (!list.length){
-    ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-    ctx.fillText('开始机标扫描后显示人数', PADL + 4, lane.y + lane.h / 2);
-    return;
-  }
-  const top = lane.y + 2, bot = lane.y + lane.h - 1;
-  const cols = new Map();
-  let maxN = 1;
-  for (const [t, boxes] of list){
-    if (t < t0 || t > t1) continue;
-    const n = (boxes || []).length;
-    if (n > maxN) maxN = n;
-    cols.set(Math.round(xOf(t)), n);
-  }
-  if (cols.size){
-    const xs = [...cols.keys()].sort((a, b) => a - b);
-    ctx.beginPath();
-    ctx.moveTo(xs[0], bot);
-    for (const x of xs) ctx.lineTo(x, bot - (bot - top) * (cols.get(x) / maxN));
-    ctx.lineTo(xs[xs.length - 1], bot);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(255,159,67,.28)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(255,159,67,.95)'; ctx.lineWidth = 1.1; ctx.stroke();
-  }
-  ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('最多 ' + maxN + ' 人', 112, lane.y + lane.h / 2);
-}
 
 function drawPoseExpLane(lane, i){
   const m = POSE_META[i];
@@ -6072,9 +5536,6 @@ function draw(){
   laneCached('gdiff', G.gdiff,
     [D.view0, D.span, D.duration, D.gdiff, (D.gdiff || []).length],
     () => drawGroundLane(G.gdiff, '地面活动（帧差）', D.gdiff, '#3b82f6'));
-  laneCached('gflow', G.gflow,
-    [D.view0, D.span, D.duration, D.gmov, (D.gmov || []).length],
-    () => drawGroundLane(G.gflow, '地面活动（位移）', D.gmov, '#a855f7'));
   laneCached('spec', G.spec,
     [D.view0, D.span, D.duration, D.specImg, D.specDur], () => drawSpecLane(G.spec));
 
