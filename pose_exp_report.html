@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>人形姿态算法对比</title>
+<style>
+body{font-family:system-ui,Segoe UI,Arial;margin:32px;background:#0f1115;color:#e6e6e6}
+h1{font-size:22px} table{border-collapse:collapse;margin:16px 0;width:100%}
+th,td{border:1px solid #333;padding:8px 10px;font-size:14px;text-align:right}
+th{background:#1b1f27;color:#9fb3c8} td:first-child,th:first-child{text-align:left}
+.note{color:#9aa4b2;font-size:13px;line-height:1.7}
+</style>
+<h1>人形姿态算法 10s 对比</h1>
+<p class="note">数据：annot.mp4 0~170s，5100 帧。第一步统一 YOLOv8n-pose 640（彩色输入，OpenVINO GPU，与正式机标相同的 2.1m 长方体裁切 + 涂灰 + 脚点过滤 + 合并框，conf 0.12）；第二步人体框外扩 1.25×；远区 = 脚点投影到球场后半场，单应失败时退回框高 &lt; 108px。解码 12.0 ms/帧，共 60.96s；第一步推理平均 35.0 ms/帧，共 178.70s。</p>
+<table><thead><tr><th>变体</th><th>推理总耗时(s)</th><th>推理ms/帧</th><th>推理实时</th><th>含解码总耗时(s)</th><th>含解码实时</th><th>二次人数/帧</th><th>二次人均ms</th><th>肩宽(px)</th><th>髋宽(px)</th></tr></thead>
+<tbody><tr><td>YLP640</td><td>178.70</td><td>35.0</td><td>0.95x</td><td>239.65</td><td>0.71x</td><td>0.00</td><td>0.0</td><td>9.01 ± 3.02</td><td>5.82 ± 2.03</td></tr><tr><td>YLP640+YLP320</td><td>403.24</td><td>79.1</td><td>0.42x</td><td>464.20</td><td>0.37x</td><td>3.70</td><td>11.9</td><td>9.81 ± 2.64</td><td>6.71 ± 1.94</td></tr><tr><td>YLP640+YLP256</td><td>339.08</td><td>66.5</td><td>0.50x</td><td>400.04</td><td>0.42x</td><td>3.70</td><td>8.5</td><td>9.71 ± 2.63</td><td>6.68 ± 1.92</td></tr></tbody></table>
+<p class="note">肩/髋宽取每帧最右侧的远区人，单位是 640×360 画面像素；标准差越小越稳。实时倍率 = 10s / 对应耗时。YOLO 320/256/640 走 OpenVINO GPU；MPP256 代码保留但本轮不计算。</p>
+</body></html>

@@ -82,7 +82,9 @@ SHOE_COVER = 6       # 新增能量覆盖的 1/3 倍频程带上限
 # 球鞋声在机标候选里的形态是「起跳帧谱很尖(flat2_on<0.09) + 谐波梳齿强(harm>=9)」。
 # 这条组合在候选集上能清掉 6/6 个进机标的鞋声，只误杀 1/29 个真击球（156.06 s 轻挡）。
 # 用户优先级：先提高可信度，可接受个别轻球被误杀。
-SHOE_F2_ON_DEF = 0.09
+SHOE_F2_ON_DEF = 0.10
+# 2026-12-05 离线复核：0.09→0.10 只多清掉 2:33.96（f2on=0.094、harm=9.1，
+# 距前后真击球 0.44/0.82 s 的多余点），0–170 s 检测率不变。
 SHOE_HARM_DEF = 9.0
 # 光看形态会误杀「轻挡/软球」：它们和鞋声一样窄、但总在别的击球附近。
 # 所以 0.2–0.8 s 之内只要有一个「不窄」的独立候选，就认为是回合中的一拍，保留。
@@ -155,8 +157,8 @@ GR_MERGE_DIST = 4     # 只有中心距 <= 4 格（约 0.2 m）的碎块才算�
 GR_SCORE_NORM = 20000.0  # 位移分归一化：sqrt(Σ(组内箭头大小之和)²) 的尺度（p90 约 14k）
 GR_SAVE_HZ = 30       # group 位置/箭头的落盘频率（30 Hz = 每帧都有）
 GR_PEOPLE_EVERY = 1   # 人形检测采样间隔（1 = 每帧都跑）
-PEOPLE_ENABLED = True   # 人形检测：时间轴轨道 + 画面 debug 叠加层
-FLOW_ENABLED = True   # 「地面活动（位移）」：时间轴轨道 + 画面 debug 叠加层
+PEOPLE_ENABLED = False  # 人形检测：轨道/复选框已移除，默认不再计算；代码保留，需要时可改回 True
+FLOW_ENABLED = False   # 「地面活动（位移）」：暂时关闭，节省机标算力（轨道保留，数据为空）
 
 # ---- 「地面活动（帧差）」二值面积口径 ----
 # 不关心帧差大小，只关心「两帧之间不同区域的面积」：
@@ -216,6 +218,150 @@ def _ground_homography(court, iw, ih):
     src = np.float32([nBL, nBR, fBR, fBL])
     dst = np.float32([[0, 0], [GR_W, 0], [GR_W, GR_H], [0, GR_H]])
     return cv2.getPerspectiveTransform(src, dst)
+
+
+COURT_W_M = 6.1
+COURT_L_M = 13.4
+PERSON_BOX_H = 2.1       # 人形检测长方体高度（m）
+BASELINE_EXPAND_M = 1.0  # 底线外扩（m）；允许球员暂时到场外击球，边线不外扩
+
+
+def _apply_h(H, x, y):
+    v = H @ np.array([x, y, 1.0])
+    if abs(v[2]) < 1e-9:
+        return None
+    return (float(v[0] / v[2]), float(v[1] / v[2]))
+
+
+def _project_p(P, x, y, z):
+    v = P @ np.array([x, y, z, 1.0])
+    if abs(v[2]) < 1e-9:
+        return None
+    return (float(v[0] / v[2]), float(v[1] / v[2]))
+
+
+def _camera_from_planes(Hg, Hn):
+    """由地面单应 + 网面单应解出 3×4 相机投影矩阵（米 → 像素）。"""
+    g1, g2, g3 = Hg[:, 0], Hg[:, 1], Hg[:, 2]
+    n1, n2, n3 = Hn[:, 0], Hn[:, 1], Hn[:, 2]
+    target = 6.70 * g2 + g3          # 球网中线与地面的交点
+    den = float(n1 @ n1 + n3 @ n3)
+    if abs(den) < 1e-12:
+        return None
+    s = float((n1 @ g1 + n3 @ target) / den)
+    p3 = s * n2
+    return np.column_stack([g1, g2, p3, g3])
+
+
+def _court_det_region(court, iw, ih, height=PERSON_BOX_H, baseline_expand=BASELINE_EXPAND_M):
+    """球场 2.1 m 高长方体在画面上的检测区域。
+
+    返回 (bbox, hull, ground)：
+      bbox   = (x0, y0, x1, y1) 外接框，用于裁切；
+      hull   = 长方体 8 个投影点的凸包（像素），用于把框外像素涂灰；
+      ground = 地面场地四边形 (nBL, nBR, fBR, fBL)（像素），用于脚点过滤。
+    底线（近/远）向外扩 baseline_expand 米，边线不扩；这样球员可以
+    暂时退到底线外击球，但不会被边线外的观众/教练混进来。
+    优先用地面单应 + 网面单应恢复真实相机投影；网带/立柱不全时用
+    地面单应 + 网带像素高度兜底。失败返回 None（调用方退回整帧）。
+    """
+    if not court:
+        return None
+    by = {}
+    for ln in (court.get('lines') or []):
+        if isinstance(ln, dict) and ln.get('type') not in by:
+            by[ln.get('type')] = ln
+    L, R, N, NB, FB = (by.get('left'), by.get('right'), by.get('net'),
+                       by.get('near'), by.get('far'))
+    if not (L and R and N and NB and FB):
+        return None
+
+    def ptln(ln):
+        return ((float(ln['p1'][0]) * iw, float(ln['p1'][1]) * ih),
+                (float(ln['p2'][0]) * iw, float(ln['p2'][1]) * ih))
+
+    def inter(a, b):
+        pa, qa = ptln(a)
+        pb, qb = ptln(b)
+        try:
+            return _seg_intersect(pa, qa, pb, qb)
+        except Exception:
+            return None
+
+    nBL, nBR = inter(NB, L), inter(NB, R)
+    fBL, fBR = inter(FB, L), inter(FB, R)
+    if None in (nBL, nBR, fBL, fBR):
+        return None
+    Hg = cv2.getPerspectiveTransform(
+        np.float32([[0, 0], [COURT_W_M, 0], [COURT_W_M, COURT_L_M], [0, COURT_L_M]]),
+        np.float32([nBL, nBR, fBR, fBL]))
+    e = max(0.0, float(baseline_expand))
+    base = [(0.0, -e), (COURT_W_M, -e),
+            (COURT_W_M, COURT_L_M + e), (0.0, COURT_L_M + e)]
+    P = None
+    B, LP, RP = by.get('net_band'), by.get('post_l'), by.get('post_r')
+    if B and LP and RP:
+        bl, br = inter(N, LP), inter(N, RP)
+        tr, tl = inter(B, RP), inter(B, LP)
+        if None not in (bl, br, tr, tl):
+            Hn = cv2.getPerspectiveTransform(
+                np.float32([[0, 0], [COURT_W_M, 0],
+                            [COURT_W_M, 1.55], [0, 1.55]]),
+                np.float32([bl, br, tr, tl]))
+            P = _camera_from_planes(Hg, Hn)
+    pts = []
+    if P is not None:
+        for x, y in base:
+            for z in (0.0, height):
+                q = _project_p(P, x, y, z)
+                if q is None:
+                    return None
+                pts.append(q)
+    else:
+        gpts = [_apply_h(Hg, x, y) for x, y in base]
+        if any(q is None for q in gpts):
+            return None
+        try:
+            na = ptln(N)
+            ba = ptln(B)
+            net_px = math.hypot((ba[0][0] + ba[1][0] - na[0][0] - na[1][0]) / 2,
+                                (ba[0][1] + ba[1][1] - na[0][1] - na[1][1]) / 2)
+        except Exception:
+            net_px = 0.0
+        if net_px <= 1:
+            net_px = ih * 0.18
+        vac = net_px / 1.55
+        c0 = _apply_h(Hg, COURT_W_M / 2, COURT_L_M / 2)
+        c1 = _apply_h(Hg, COURT_W_M / 2, COURT_L_M / 2 + 0.5)
+        nsy = (math.hypot(c1[0] - c0[0], c1[1] - c0[1]) / 0.5
+               if (c0 and c1) else 1.0)
+        for (x, y), (gx, gy) in zip(base, gpts):
+            p0 = _apply_h(Hg, x, y)
+            p1 = _apply_h(Hg, x, y + 0.5)
+            sy = (math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / 0.5
+                  if (p0 and p1) else nsy)
+            vert = vac * (sy / max(nsy, 1e-6))
+            pts.append((gx, gy))
+            pts.append((gx, gy - height * vert))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    pad = 6.0
+    x0 = max(0.0, min(xs) - pad)
+    y0 = max(0.0, min(ys) - pad)
+    x1 = min(float(iw), max(xs) + pad)
+    y1 = min(float(ih), max(ys) + pad)
+    if x1 - x0 < 32 or y1 - y0 < 32:
+        return None
+    bbox = (int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1)))
+    hull = cv2.convexHull(np.float32(pts)).reshape(-1, 2)
+    ground = np.float32([nBL, nBR, fBR, fBL])
+    return bbox, hull, ground
+
+
+def _court_crop(court, iw, ih, height=PERSON_BOX_H):
+    """兼容旧调用：只返回 2.1 m 长方体投影的外接框。"""
+    r = _court_det_region(court, iw, ih, height)
+    return r[0] if r else None
 
 
 def _ground_pos_weights(H=None):
@@ -347,8 +493,10 @@ def _definite_shoe(e):
     """
     f = e.get('flat2_on', 1.0)
     h = e.get('harm', 0.0)
+    # 2026-12-05 离线复核：第二档 5.5→5.2，只多清掉 2:39.87（窄带、弱、拖 220 ms，
+    # 用户未标为击球），检测率不变；4.8 会误杀 0:42.69 的真击球，所以停在 5.2。
     return ((f < SHOE_F2_ON_DEF and h >= SHOE_HARM_DEF)
-            or (f < 0.05 and h >= 5.5))
+            or (f < 0.05 and h >= 5.2))
 
 
 def _landing_sound(e):
@@ -364,6 +512,55 @@ def _speech_like(e):
             or (float(max(bb)) <= 6.0 and e.get('rlow', 0.0) <= 0.0))
 
 
+def _soft_impact(e):
+    """被鞋声形态误判的「轻击 / 沉闷击球」。
+
+    两类：
+    * mid：中频起跳（rMID>=6），高频衰减够快（tail30<=-8），但不是极短的一记
+      （d_hf>=80）。0:08.86 这种轻的中频击球此前被 _definite_shoe 误杀；
+      而已知鞋声（4.45/5.13/68.11/53.10/101.06）d_hf 都在 32–61，不会豁免。
+    * low：低频起跳（rlow>=8），低频在 30 ms 内回落（tail_low<=-2），且不是
+      纯轰鸣（lf6<=20）。1:43.71 这种沉闷击球此前被 _definite_shoe 误杀。
+    """
+    src = e.get('src')
+    if src == 'mid':
+        return e.get('tail30', 0.0) <= -8.0 and e.get('d_hf', 0.0) >= 80.0
+    if src == 'low':
+        return (e.get('rlow', 0.0) >= 8.0 and e.get('lf6', 99.0) <= 20.0
+                and e.get('tail_low', 0.0) <= -2.0)
+    return False
+
+
+def _soft_witness(h, ev, times):
+    """软冲击要有「回合中段」作证：±2 s 内存在一个强且正常的击球候选。
+
+    这样 1:43.71（附近有 1:44.98）、0:08.86（附近有 0:09.66）能保留；
+    2:19.96 这种孤立在发球/死球区、周围只有鞋声的软冲击会被清掉。
+    """
+    lo = int(np.searchsorted(times, h['t'] - 2.0))
+    hi = int(np.searchsorted(times, h['t'] + 2.0, side='right'))
+    for q in ev[lo:hi]:
+        if abs(q['t'] - h['t']) < 0.05:
+            continue
+        if (q.get('rise', 0.0) >= 18.0 and not _definite_shoe(q)
+                and not _soft_impact(q) and not _narrow_impact(q)):
+            return True
+    return False
+
+
+def _nms_block(e):
+    """NMS 时不参加「抢位」的候选：高置信球鞋声。
+
+    它们一定会被 drop_shoe_hits 删掉，却常在 0.15–0.25 s 内挤掉真正的击球
+    （1:30.63 vs 1:30.81、2:45.25 vs 2:45.52）。n_near 仍按全量候选算，
+    见 audio48.detect_hits(block=...)。
+
+    不把「说话声 / 球落」放进来：说话声里可能藏着轻击球，要留给
+    drop_shoe_hits 的软球条款判断，提前从 NMS 里拿掉就再也救不回来了。
+    """
+    return _definite_shoe(e) and not _soft_impact(e)
+
+
 def drop_shoe_hits(hits, ev, times):
     """从「机标击球（声音）」里剔除球鞋摩擦声。
 
@@ -377,9 +574,20 @@ def drop_shoe_hits(hits, ev, times):
     """
     out = []
     for h in hits:
-        # 高置信鞋声 / 球落声 / 说话声：直接剔除（不看作证）。这是提高机标可信度的主要一刀。
-        if _definite_shoe(h) or _landing_sound(h) or _speech_like(h):
+        # 高置信鞋声 / 球落声：直接剔除（不看作证）。这是提高机标可信度的主要一刀。
+        # 但中频轻击 / 低频沉闷击球形态上也像鞋声，先让 _soft_impact 豁免；
+        # 豁免还要求 ±2 s 内有正常击球作证，避免死球区的软冲击混进来。
+        if _definite_shoe(h) and not (_soft_impact(h) and _soft_witness(h, ev, times)):
             continue
+        if _landing_sound(h):
+            continue
+        # 说话声：绝大多数直接删；但轻击球也会落进这条（各频带都不高、低频没起跳），
+        # 只要冲击形态还在（起跳够强、高频不暗、30 ms 掉得快）就保留。
+        if _speech_like(h):
+            soft = (h.get('rise', 0.0) >= 18.0 and h.get('hf', -99.0) >= -2.0
+                    and h.get('tail30', 0.0) <= -5.0)
+            if not soft:
+                continue
         if _narrow_impact(h):
             lo = int(np.searchsorted(times, h['t'] - SHOE_GUARD[1]))
             hi = int(np.searchsorted(times, h['t'] + SHOE_GUARD[1], side='right'))
@@ -398,7 +606,20 @@ def drop_shoe_hits(hits, ev, times):
             if witnessed:
                 continue
         out.append(h)
-    return out
+    # 回合结束后 / 孤立的低频冲击更像球落或杂音，不像击球。
+    # 例：2:21.63 在 dead(2:21.06) 之后，±2 s 内没有任何别的机标点，
+    # lf6=16.1（低频为主）、hf=-7.8（很暗）。只对最终保留点做孤立判断，
+    # 所以回合中段的沉闷击球（如 1:43.77，前后都有击球）不会被误删。
+    if not out:
+        return out
+    ts = np.array([h['t'] for h in out], float)
+    kept = []
+    for h in out:
+        n = int((np.abs(ts - h['t']) <= 2.0).sum()) - 1
+        if n == 0 and h.get('lf6', -99.0) >= 14.0 and h.get('hf', 0.0) <= -3.0:
+            continue
+        kept.append(h)
+    return kept
 
 
 class DetectJob(threading.Thread):
@@ -515,14 +736,23 @@ class DetectJob(threading.Thread):
         # 所以必须按 path 去 get_state 取；只读 CURRENT['court'] 会永远是 None。
         try:
             import app_server
-            court = app_server.CURRENT.get('court')
-            if not court:
-                court = (app_server.get_state(self.path) or {}).get('court')
+            # 场地标定属于每个视频自己的状态：多视频同时机标时必须按 path 取，
+            # 不能读「最后打开的那个视频」。
+            court = (app_server.get_state(self.path) or {}).get('court')
             self._gH = _ground_homography(court, W, H)
             self._gW = _ground_pos_weights(self._gH)
+            # 人形检测只在这块裁切里跑：球场 2.1 m 高长方体的画面投影外接框；
+            # poly 是同一长方体的投影多边形，ground 是地面场地四边形
+            det = _court_det_region(court, W, H) if court else None
+            self._det_crop = det[0] if det else None
+            self._det_poly = det[1] if det else None
+            self._det_ground = det[2] if det else None
         except Exception:
             self._gH = None
             self._gW = None
+            self._det_crop = None
+            self._det_poly = None
+            self._det_ground = None
         masks = {}
         areas = {}
         for name, poly in (('near', POLY_NEAR), ('all', POLY_ALL)):
@@ -556,7 +786,7 @@ class DetectJob(threading.Thread):
             cmd = [FFMPEG, '-hide_banner', '-loglevel', 'error', '-ss', '%.3f' % a,
                    '-t', '%.3f' % max(0.1, b - a), '-i', self.path,
                    '-vf', 'fps=%g,scale=%d:%d' % (FPS, W, H),
-                   '-pix_fmt', 'gray', '-f', 'rawvideo', '-']
+                   '-pix_fmt', 'bgr24', '-f', 'rawvideo', '-']
             p = subprocess_popen(cmd)
             self.procs.append(p)
             buf, means = [], []
@@ -566,10 +796,11 @@ class DetectJob(threading.Thread):
                     if self.pause:
                         time.sleep(0.1)
                         continue
-                    raw = p.stdout.read(fsz)
-                    if len(raw) < fsz:
+                    raw = p.stdout.read(fsz * 3)
+                    if len(raw) < fsz * 3:
                         break
-                    fr = np.frombuffer(raw, np.uint8).reshape(H, W)
+                    color = np.frombuffer(raw, np.uint8).reshape(H, W, 3)
+                    fr = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
                     mi = float(fr.mean())
                     means.append(mi)
                     if len(means) > 300:
@@ -643,14 +874,22 @@ class DetectJob(threading.Thread):
                         try:
                             import app_server
                             pr = app_server._detect_people_img(
-                                cv2.cvtColor(fr, cv2.COLOR_GRAY2BGR), None, gt,
-                                bands=False)
-                            people = [[round(float(p['bbox'][0]), 4),
-                                       round(float(p['bbox'][1]), 4),
-                                       round(float(p['bbox'][2]), 4),
-                                       round(float(p['bbox'][3]), 4),
-                                       round(float(p['score']), 3)]
-                                      for p in (pr.get('people') or [])]
+                                color, None, gt,
+                                bands=False, crop=self._det_crop,
+                                poly=self._det_poly, ground=self._det_ground)
+                            people = []
+                            for q in (pr.get('people') or []):
+                                row = [round(float(q['bbox'][0]), 4),
+                                       round(float(q['bbox'][1]), 4),
+                                       round(float(q['bbox'][2]), 4),
+                                       round(float(q['bbox'][3]), 4),
+                                       round(float(q['score']), 3)]
+                                # 17 个 COCO 关键点依次展平；老数据没有这一截
+                                for kx, ky, kc in (q.get('kpts') or []):
+                                    row += [round(float(kx), 4),
+                                            round(float(ky), 4),
+                                            round(float(kc), 3)]
+                                people.append(row)
                         except Exception:
                             people = None
                     slot = int(round(gt * GR_SAVE_HZ))
@@ -845,7 +1084,8 @@ class DetectJob(threading.Thread):
                 j1 = int(np.searchsorted(times, seg_to + 2.0, side='right'))
                 win = ev[j0:j1]
                 if win:
-                    hs = audio48.detect_hits(win, 'balanced', hf_floor=floor)
+                    hs = audio48.detect_hits(win, 'balanced', hf_floor=floor,
+                                             block=_nms_block)
                     for h in drop_shoe_hits(hs, ev, times):
                         if st['decided'] - 1e-9 <= h['t'] <= seg_to + 1e-9:
                             st['hits'].append((float(h['t']), float(h.get('_s', 0.0))))
@@ -1248,13 +1488,13 @@ class DetectJob(threading.Thread):
             import rally_plan
             with app_server.STATE_LOCK:
                 hits_all = [list(h) for h in (st.get('auto_hits') or [])]
+            sig = app_server.ground_sig(self.path)     # 先取签名：戳不能比数据新
             g = app_server.load_ground(self.path)
             sdiff = g.get('sdiff') or []
             final_rounds = rally_plan.build(hits_all, sdiff)
             with app_server.STATE_LOCK:
                 st['auto_final'] = final_rounds
-                st['auto_final_stamp'] = (rally_plan.PLAN_VERSION, len(hits_all),
-                                          len(sdiff), g.get('saved') or '')
+                st['auto_final_stamp'] = app_server.auto_final_stamp(self.path, hits_all, sig)
         except Exception:
             pass
 
@@ -1569,6 +1809,122 @@ class DetectJob(threading.Thread):
                     # 这一趟要扫的区间（缺口调度会把一个缺口切成「播放头那侧 + 另一侧」
                     # 两段），前端靠它画「已扫过」的斜纹区
                     passes=[[round(a, 2), round(b, 2)] for a, b in self.passes])
+
+
+class PeopleRescanJob(threading.Thread):
+    """只重算人形检测（框 + 17 关键点）。
+
+    不走音频、不算地面活动、不动覆盖账本；结果并进 ground_<key>.json 的
+    people 字段，score / groups / sdiff 原样保留。用于「骨架重扫」这种
+    只想更新人形数据、不想重跑整片音频分析的场景。
+    """
+    def __init__(self, path, start=0.0, end=0.0):
+        super().__init__(daemon=True)
+        self.path = path
+        self.t0 = max(0.0, float(start or 0.0))
+        self.t1 = float(end or 0.0)
+        self.processed = 0.0
+        self.running = True
+        self.stopped = False
+        self.error = None
+        self._finished = False
+        self._pending = []          # 待并入 ground json 的人形行
+        self._merged_until = self.t0
+        self._cur_t = self.t0
+        self._proc = None
+
+    def run(self):
+        try:
+            import app_server
+            if self.t1 <= self.t0:
+                info = app_server.probe(self.path)
+                self.t1 = float(info.get('duration') or 0.0)
+            court = (app_server.get_state(self.path) or {}).get('court')
+            det = _court_det_region(court, W, H) if court else None
+            crop = det[0] if det else None
+            poly = det[1] if det else None
+            ground = det[2] if det else None
+            total = max(0.1, self.t1 - self.t0)
+            cmd = [FFMPEG, '-hide_banner', '-loglevel', 'error',
+                   '-ss', '%.3f' % self.t0, '-t', '%.3f' % total,
+                   '-i', self.path,
+                   '-vf', 'fps=%g,scale=%d:%d' % (FPS, W, H),
+                   '-pix_fmt', 'bgr24', '-f', 'rawvideo', '-']
+            p = subprocess_popen(cmd)
+            self._proc = p
+            fsz = W * H
+            i = 0
+            last_merge = time.time()
+            while not self.stopped:
+                raw = p.stdout.read(fsz * 3)
+                if len(raw) < fsz * 3:
+                    break
+                color = np.frombuffer(raw, np.uint8).reshape(H, W, 3)
+                t = self.t0 + i / FPS
+                pr = app_server._detect_people_img(
+                    color, None, t, bands=False,
+                    crop=crop, poly=poly, ground=ground)
+                rows = []
+                for q in (pr.get('people') or []):
+                    row = [round(float(q['bbox'][0]), 4),
+                           round(float(q['bbox'][1]), 4),
+                           round(float(q['bbox'][2]), 4),
+                           round(float(q['bbox'][3]), 4),
+                           round(float(q['score']), 3)]
+                    for kx, ky, kc in (q.get('kpts') or []):
+                        row += [round(float(kx), 4), round(float(ky), 4),
+                                round(float(kc), 3)]
+                    rows.append(row)
+                if rows:
+                    self._pending.append([round(t, 3), rows])
+                self._cur_t = t
+                i += 1
+                self.processed = min(total, i / FPS)
+                if time.time() - last_merge >= 10:
+                    self._flush()
+                    last_merge = time.time()
+        except Exception as e:
+            self.error = str(e)[:300]
+        finally:
+            try:
+                self._flush()
+            except Exception:
+                pass
+            if self._proc:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self.running = False
+            self._finished = True
+
+    def _flush(self):
+        """把已算出的行并进 ground json；即使没有检测到人也要清掉旧行。"""
+        end = min(self.t1, self._cur_t)
+        if end <= self._merged_until + 1e-6:
+            self._pending = []
+            return
+        import app_server
+        app_server.merge_people_only(self.path, self._pending,
+                                     [(self._merged_until, end)])
+        self._merged_until = end
+        self._pending = []
+
+    def kill(self):
+        self.stopped = True
+        try:
+            if self._proc:
+                self._proc.kill()
+        except Exception:
+            pass
+
+    def status(self):
+        total = max(1e-3, self.t1 - self.t0)
+        return {'running': bool(self.running),
+                'processed': round(self.processed, 2),
+                'duration': round(total, 2),
+                'progress': round(min(1.0, self.processed / total), 4),
+                'error': self.error}
 
 
 def trailing_mean(v, w=5):

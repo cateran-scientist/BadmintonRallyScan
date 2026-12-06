@@ -345,6 +345,18 @@ def candidates(x, t, E, FLAT, FLAT2=None):
     for i in keepL:
         if all(abs(i - j) > 30 for j in keep):
             keep.append(i)
+    # 中频冲击：轻击/沉闷击球的高频可能很弱，但 1.5–6 kHz 仍有短促起跳。
+    # 单独补一路，避免被强冲击的 60 ms NMS 并掉（0:08.86 就属于这种）。
+    pm = [i for i in range(2, len(rMID) - 2)
+          if rMID[i] > 6 and rMID[i] >= rMID[i - 1] and rMID[i] > rMID[i + 1]]
+    pm.sort(key=lambda i: -rMID[i])
+    keepM = []
+    for i in pm:
+        if all(abs(i - j) > 40 for j in keepM):      # 40 ms
+            keepM.append(i)
+    for i in keepM:
+        if all(abs(i - j) > 20 for j in keep):       # 20 ms：中频峰常紧贴强冲击峰
+            keep.append(i)
     keep.sort()
     # 峰值帧：起跳之后 60 ms 内 1.5–20 kHz 能量最大的那一帧
     E2 = 10 * np.log10(10 ** (E[:, 2] / 10) + 10 ** (E[:, 3] / 10)
@@ -352,13 +364,22 @@ def candidates(x, t, E, FLAT, FLAT2=None):
     ev = []
     for i in keep:
         tail30 = float(HF[min(len(HF) - 1, i + 30)] - HF[i])
+        tail_low = float(LOW[min(len(LOW) - 1, i + 30)] - LOW[i])
         ipk = i + int(np.argmax(E2[i:min(len(E2), i + 61)])) if FLAT2 is not None else i
+        if rLOW[i] >= max(score[i], rMID[i]) and rLOW[i] >= 6.0:
+            src = 'low'
+        elif rMID[i] >= 6.0 and rMID[i] >= 0.8 * score[i]:
+            src = 'mid'
+        else:
+            src = 'hf'
         ev.append(dict(t=float(t[i]), rise=float(score[i]), hf=float(HF[i]),
                        lf6=float(LOW[i] - HF[i]), flat=float(FLAT[i]),
                        flat2_on=float(FLAT2[i]) if FLAT2 is not None else 1.0,
                        flat2_pk=float(FLAT2[ipk]) if FLAT2 is not None else 1.0,
                        rlow=float(rLOW[i]), d_hf=float(_drop_ms(HF, i)),
                        d_low=float(_drop_ms(LOW, i)), tail30=tail30,
+                       tail_low=tail_low, src=src,
+                       rise_low=float(max(score[i], rMID[i], rLOW[i])),
                        b=tuple(float(v) for v in E[i])))
     return ev
 
@@ -372,7 +393,7 @@ def _nms(items, gap, key):
     return sorted(out, key=lambda z: z['t'])
 
 
-def detect_hits(ev, profile=None, hf_floor=None):
+def detect_hits(ev, profile=None, hf_floor=None, block=None):
     """机标击球。
 
     先按「起跳 + 低频不重 + 高频不是拖长噪声」拿到全部候选（NMS 0.30 s），
@@ -391,23 +412,48 @@ def detect_hits(ev, profile=None, hf_floor=None):
     不传时用标定值 HIT2_HF（合适于 annot 的录音电平）；主流式（rally_stream）
     会传入「本视频最近 120 s 候选高频的 p85」，因为 HIT2_HF 是绝对 dB，
     换一部录音电平不同的视频就会失效（例如 3 小时那片候选高频 p50 比 annot 高 16 dB）。
+
+    block : 可选回调；返回 True 的候选不参加 NMS「抢位」（例如已经确定要删的
+    球鞋声）。它们仍计入 n_near 的邻近击球统计，所以不会把靠它们作邻的真击球
+    误判成孤立点。典型场景：1:30.63 的鞋声和 1:30.81 的真击球只隔 0.18 s，
+    旧顺序里鞋声先赢 NMS、随后被删，真击球跟着消失。
     """
     profile = profile or PROFILE
     hf_lo_delta = HIT2_HF_LO - HIT2_HF
-    ok = [e for e in ev
-          if e['rise'] >= HIT_RISE and e['lf6'] <= HIT_LF6
-          and e['d_hf'] <= HIT_DHF and e['hf'] >= HIT_HFMIN]
+
+    def _base(e):
+        if e['lf6'] > HIT_LF6 or e['hf'] < HIT_HFMIN:
+            return False
+        if e['rise'] >= HIT_RISE and e['d_hf'] <= HIT_DHF:
+            return True
+        # 低频/中频冲击：高频很弱，但本频带仍有短促起跳。
+        src = e.get('src')
+        if src == 'low':
+            return (e.get('rise_low', 0.0) >= HIT_RISE
+                    and e.get('rlow', 0.0) >= 8.0
+                    and e.get('tail_low', 0.0) <= -2.0
+                    and e.get('lf6', 99.0) <= 20.0)
+        if src == 'mid':
+            return (e.get('rise_low', 0.0) >= HIT_RISE
+                    and e.get('tail30', 0.0) <= -6.0)
+        return False
+
+    ok = [e for e in ev if _base(e)]
     for e in ok:
         e['_s'] = e['rise'] - 0.4 * max(0.0, e['lf6'] - 10) - 0.02 * max(0.0, e['d_hf'] - 80)
-    sel = _nms(ok, HIT_GAP, '_s')
+    sel_all = _nms(ok, HIT_GAP, '_s')
+    sel = sel_all if block is None else _nms([e for e in ok if not block(e)], HIT_GAP, '_s')
     if profile == 'detect':
         return sel
-    ts = np.array([e['t'] for e in sel])
+    ts = np.array([e['t'] for e in sel_all])
     out = []
     for i, e in enumerate(sel):
         e['n_near'] = int(((np.abs(ts - e['t']) <= 2.0)).sum()) - 1
         hf_hi = HIT2_HF if hf_floor is None else float(hf_floor(e))
         hf_lo = hf_hi + hf_lo_delta
+        low_impact = (e.get('src') == 'low' and e.get('rlow', 0.0) >= 8.0
+                      and e.get('tail_low', 0.0) <= -2.0
+                      and e.get('lf6', 99.0) <= 20.0 and e['n_near'] >= 1)
         if profile == 'confidence':
             good = (e['hf'] >= hf_hi and e['tail30'] <= HIT2_TAIL30 - 1.0
                     and e['n_near'] >= HIT2_NEAR and e['d_hf'] <= 200)
@@ -415,7 +461,8 @@ def detect_hits(ev, profile=None, hf_floor=None):
             good = ((e['hf'] >= hf_hi and e['tail30'] <= HIT2_TAIL30 and e['n_near'] >= HIT2_NEAR)
                     or (e['flat'] >= HIT2_FLAT and e['rise'] >= HIT2_RISE)
                     or (e['hf'] >= hf_lo and e['tail30'] <= HIT2_TAIL_LO
-                        and e['n_near'] >= HIT2_NEAR))
+                        and e['n_near'] >= HIT2_NEAR)
+                    or low_impact)
         if good:
             out.append(e)
     return out
