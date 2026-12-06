@@ -97,6 +97,9 @@ const check = (name, cond, extra) => {
   // 速度菜单里的 1fps
   const hasBtn = await ev(`!!document.querySelector('.speedpop button[data-rate="1fps"]')`);
   check('速度菜单里有 1fps 按钮', !!hasBtn);
+  // 先固定到 0：否则会把「服务端恢复上次播放位置」的跳变算进 Δt
+  await ev('D.autoSeekTo = null; video.currentTime = 0;');
+  await sleep(400);
   const t0 = await ev('video.currentTime');
   await ev(`document.querySelector('.speedpop button[data-rate="1fps"]').click()`);
   await sleep(3200);
@@ -132,8 +135,28 @@ const check = (name, cond, extra) => {
 
   check('时间轴/速度改动无 JS 异常', errs.length === 0, errs.join(' | '));
 
+  // 左右键步长：参照 0.25×（5s × 倍速），1fps 下按 1 帧/秒算 = 5 帧
+  async function navTest(from){
+    await ev(`D.curList = null; video.currentTime = ${from};`);
+    await sleep(250);
+    const a = await ev('video.currentTime');
+    await ev('navStep(1)');
+    await sleep(350);
+    const b = await ev('video.currentTime');
+    return b - a;
+  }
+  await ev('setRate(0.25)'); await sleep(300);
+  const d025 = await navTest(10);
+  check('0.25× 左右键一步 = 1.25 s', Math.abs(d025 - 1.25) < 0.06, 'Δ=' + d025.toFixed(3));
+  await ev('setRate(1)'); await sleep(300);
+  const d1 = await navTest(10);
+  check('1× 左右键一步 = 5 s', Math.abs(d1 - 5) < 0.2, 'Δ=' + d1.toFixed(3));
+  await ev('setFpsMode(true)'); await sleep(300);
+  const dfps = await navTest(10);
+  check('1fps 左右键一步 = 5 帧 ≈ 0.167 s', Math.abs(dfps - 5 / 30) < 0.06, 'Δ=' + dfps.toFixed(3));
+
   // 截图：时间轴区域 + 速度菜单
-  await ev(`document.querySelector('.speedpop button[data-rate="1fps"]').click()`);
+  await ev('setFpsMode(true)');
   await sleep(600);
   const box = JSON.parse(await ev(`(() => { const r = $('tlbox').getBoundingClientRect();
     return JSON.stringify({x:r.x,y:r.y,width:r.width,height:r.height}); })()`));

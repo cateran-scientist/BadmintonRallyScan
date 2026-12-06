@@ -3559,6 +3559,14 @@ $('stage').addEventListener('contextmenu', e => e.preventDefault());
    当前列表的上/下一个视频；列表到头/到尾则提示并循环整个列表。
    Shift+左右 = 直接切换到当前列表的上/下一个视频。 */
 const NAV_STEP = 5;   // 基础步长（秒），实际乘以当前播放速度
+/* 方向键步长用的「有效速度」：
+   0.25× → 一步 5×0.25 = 1.25 s；
+   1fps 模式下视频元素的 playbackRate 是 1（视频停着、每秒推一帧），
+   真正的时间流速是 1/fps，所以按 1 帧/秒算 → 一步 5 帧（30fps 约 0.167 s）。 */
+function navRate(){
+  if (D.fpsMode) return 1 / Math.max(1, D.fps || 30);
+  return video.playbackRate || 1;
+}
 
 /* 当前视频在列表中的下标：优先播放头所在的那条，找不到沿用上次的下标 */
 function listIndexOfTime(list, t, hint){
@@ -3606,12 +3614,12 @@ function stepInList(dir){
   const list = D.curList;
   if (!list || !list.length){
     // 还没通过四种方式建立当前列表：按整片简单前后跳
-    const t = (video.currentTime || 0) + dir * NAV_STEP * (video.playbackRate || 1);
+    const t = (video.currentTime || 0) + dir * NAV_STEP * navRate();
     video.currentTime = Math.max(0, Math.min(D.duration || 0, t));
     D.viewAuto = true; markPlayingRow(); draw();
     return;
   }
-  const step = NAV_STEP * (video.playbackRate || 1);
+  const step = NAV_STEP * navRate();
   const t = video.currentTime || 0;
   const i = listIndexOfTime(list, t, D.curI);
   let delta = step, guard = 0, wrapped = false;
