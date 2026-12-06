@@ -100,7 +100,7 @@ def main():
     print(' 存活：%s' % ', '.join('#%d(%d帧,止%.1fs)' % (a[0], a[1], a[2]) for a in alive))
     print(' 无后继（寿命≥15帧）：')
     for tid, life, t_end, far in sorted(dead, key=lambda x: x[2]):
-        tag = ('最近的新 ID 在 %d 帧后、%.1f m 外' % (round(far[0]), far[1])) if far else '此后没有任何新 ID'
+        tag = ('最近的新 ID 在 %d 帧后、%.1f m 外' % (round(far[0]), far[1])) if far else '窗口内没有新 ID（不含更晚出现的）'
         print('   #%-4d %4d帧  止于 %5.2fs  %s' % (tid, life, t_end, tag))
     print(' 短命 %d 条：%s' % (len(short), ', '.join('#%d(%d帧)' % (a[0], a[1]) for a in
                                                 sorted(short, key=lambda x: x[1]))))
