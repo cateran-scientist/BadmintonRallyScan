@@ -554,6 +554,8 @@ const D = {
   /* 多视频轨道：tracks[0] 恒为主视频（不可删、只有一条场地标定，2026-12-08 定）。
      offset = 该视频自己的 0:00 落在时间轴上的位置（秒，可负）。 */
   tracks: [], tdrag: null, trackCell: [], courtPick: null, courtTrack: 0, ph: null, thumbTick: 0,
+  /* 项目时钟：主视频没有内容的区间，由它按墙钟推进播放头（见 clockTick） */
+  clk: {on: false, t: 0, wall: 0, raf: 0, rep: 0},
   alignBusy: false
 };
 
@@ -755,8 +757,9 @@ function ensurePlayheadVisible(){
 
 /* 播放/暂停图标切换 */
 function syncPlayBtn(){
-  // 1fps 模式下视频元素本身是暂停的，按钮要跟「是否在逐帧推进」走
-  const paused = D.fpsMode ? !D.fpsPlay : video.paused;
+  // 1fps 模式下视频元素本身是暂停的，按钮要跟「是否在逐帧推进」走；
+  // 项目时钟在跑时 video 也是暂停的，同样是「正在播放」
+  const paused = D.fpsMode ? !D.fpsPlay : !projectPlaying();
   $('playIcon').style.display = paused ? 'block' : 'none';
   $('pauseIcon').style.display = paused ? 'none' : 'block';
   $('playBtn').title = (paused ? '播放' : '暂停') + ' (空格)';
@@ -791,18 +794,19 @@ function beginOverlayPlayback(){
 function togglePlay(){
   // 1fps：不用 video.play()（那会按倍速跑），开关逐帧定时器
   if (D.fpsMode){ fpsToggle(); return; }
-  if (video.paused) video.play().catch(() => {});
-  else video.pause();
+  if (projectPlaying()) projectPause(); else projectPlay();
 }
 /* overlay 播放键：开始播放时按「回合 / 长回合」复选框确定当前列表，
    再把原当前视频与原进度尽量映射过去；暂停时只暂停，不改变列表。 */
 function overlayPlayToggle(){
   if (D.fpsMode){ fpsToggle(); return; }
-  if (video.paused){
-    beginOverlayPlayback();
-    video.play().catch(() => {});
-  }
-  else video.pause();
+  if (projectPlaying()){ projectPause(); return; }
+  // 播放头在主视频之外（副机位更长 / 第一视频偏移）：直接走项目时钟，
+  // 不要走 beginOverlayPlayback —— 那会把播放头按主视频的回合表拉回去。
+  const tt = phNow(), lo = mainLo(), hi = mainHi();
+  if (tt >= hi - 0.05 || tt < lo - 1e-3){ clockStart(tt); return; }
+  beginOverlayPlayback();
+  video.play().catch(() => {});
 }
 $('playBtn').onclick = overlayPlayToggle;
 $('prevBtn').onclick = () => switchVideo(-1);
@@ -3385,14 +3389,21 @@ function roiDraw(w, h){
   }
 }
 function drawLoupe(clientX, clientY){
-  if (!courtEdit || !roiVisible() || !video.videoWidth){ loupeCv.style.display = 'none'; return; }
-  const r = video.getBoundingClientRect();
+  // 放大镜要跟「正在标定的那条轨道」走：标第二机位时取第二机位的画面，
+  // 否则放大窗里永远是主视频（用户报的「第二轨没有放大镜」就是这个）。
+  const src = courtTargetEl();
+  const tr = (D.tracks && D.tracks[D.courtTrack || 0]) || null;
+  const vw = (src === video) ? video.videoWidth : ((src && src.videoWidth) || (tr && tr.w) || 0);
+  const vh = (src === video) ? video.videoHeight : ((src && src.videoHeight) || (tr && tr.h) || 0);
+  if (!courtEdit || !roiVisible() || !src || !(vw > 0) || !(vh > 0)){
+    loupeCv.style.display = 'none'; return;
+  }
+  const r = src.getBoundingClientRect();
   const x = clientX - r.left, y = clientY - r.top;
   if (x < 0 || y < 0 || x > r.width || y > r.height){
     loupeCv.style.display = 'none'; return;
   }
   const size = 190;
-  const vw = video.videoWidth, vh = video.videoHeight;
   const vx = x / r.width * vw, vy = y / r.height * vh;
   const sw = Math.max(24, Math.min(vw, vh, vw * 0.025)), sh = sw;
   const sx = Math.max(0, Math.min(vw - sw, vx - sw / 2));
@@ -3401,7 +3412,12 @@ function drawLoupe(clientX, clientY){
   loupeCv.width = Math.round(size * dpr); loupeCv.height = Math.round(size * dpr);
   loupeCv.style.width = size + 'px'; loupeCv.style.height = size + 'px';
   loupeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  loupeCtx.drawImage(video, sx, sy, sw, sh, 0, 0, size, size);
+  try{
+    loupeCtx.drawImage(src, sx, sy, sw, sh, 0, 0, size, size);
+  } catch(_){
+    // 副轨还没解码出画面（preload=metadata）：这一下先不显示，别抛异常
+    loupeCv.style.display = 'none'; return;
+  }
   const scale = size / sw;
   courtData.lines.forEach(l => {
     const a = [(l.p1[0] * vw - sx) * scale, (l.p1[1] * vh - sy) * scale];
@@ -5416,16 +5432,23 @@ function openManMenu(t, x, clientX, clientY){
   menu.style.top = Math.min(clientY, window.innerHeight - rect.height - 8) + 'px';
 }
 /* 视频轨道菜单：新增 / 编辑 / 删除场地标线（每轨可多段，主轨只能一条） */
+/* 旗子命中：旗面 16 px 宽、从 c.t 对应的 x 往右长，所以判定按「旗面中心」算。
+   大图标看着大，可点区域必须跟着放大，否则右半边点不到。 */
+const FLAG_HIT = 11;
+function courtFlagNear(tr, x){
+  let best = -1, bd = FLAG_HIT;
+  (tr.courts || []).forEach((c, k) => {
+    const d = Math.abs(xT((+tr.offset || 0) + c.t) + 8 - x);
+    if (d < bd){ bd = d; best = k; }
+  });
+  return best;
+}
 function openTrackMenu(i, x, localT, clientX, clientY){
   const tr = D.tracks[i];
   if (!tr) return;
   // 传进来的是「第一视频本地时间」；场地标定的 t 存的是「该轨本地时间」，先换算
   localT = localT + OFF0() - (+tr.offset || 0);
-  let near = -1, bd = 10;
-  (tr.courts || []).forEach((c, k) => {
-    const d = Math.abs(xT((+tr.offset || 0) + c.t) - x);
-    if (d < bd){ bd = d; near = k; }
-  });
+  const near = courtFlagNear(tr, x);
   menu.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'head';
@@ -5637,6 +5660,7 @@ function seekProject(tt){
   const r = tlRange();
   tt = Math.max(r[0], Math.min(r[1], +tt || 0));
   D.ph = tt;
+  if (D.clk.on){ D.clk.t = tt; D.clk.wall = performance.now(); }   // 时钟跟着新位置继续走
   const lt = tt - OFF0(), dur = D.duration || 0;
   const edge = lt < 0 ? 0 : (lt > dur ? dur : lt);
   if (Math.abs((video.currentTime || 0) - edge) > 0.002){
@@ -5645,6 +5669,92 @@ function seekProject(tt){
   D.userSeekHold = true;
   tickTracks(true);
   draw();
+}
+/* ★★ 项目时钟
+   「时间轴独立于所有视频轨道」：时间轴的时间不归任何视频管。
+   但它不能粗暴地替换主视频的播放——机标/人标/回合全部读 video.currentTime，
+   那条时间基一动，全部评估口径就废了。所以取这个折中：
+     · 主视频有内容的区间里，播放仍由 video 自己驱动（行为与以前完全一致）；
+     · 播放头离开主视频区间（第一视频比时间轴短，或它偏在后面），video 停住，
+       由这个时钟用墙钟推进 D.ph，各副轨按 D.ph 各自定位并播放；
+     · 播放头又进入主视频区间时自动交还给 video。
+   这样「主视频 10 分钟 + 副机位 2 小时」可以一路播到 2 小时。 */
+function mainLo(){ return OFF0(); }
+function mainHi(){ return OFF0() + (D.duration || 0); }
+function projectPlaying(){ return !!(D.clk && D.clk.on) || !video.paused; }
+function clockStop(){
+  if (!D.clk.on) return;
+  D.clk.on = false;
+  if (D.clk.raf){ cancelAnimationFrame(D.clk.raf); D.clk.raf = 0; }
+  syncPlayBtn();
+}
+function clockTick(){
+  D.clk.raf = 0;
+  if (!D.clk.on) return;
+  const now = performance.now();
+  const dt = Math.max(0, (now - D.clk.wall) / 1000);
+  D.clk.wall = now;
+  const r = tlRange();
+  D.clk.t = Math.min(r[1], D.clk.t + dt * (D.rate || 1));
+  D.ph = D.clk.t;
+  // 播放头回到主视频的区间：停止接管，把播放交还给 video（时间基恢复原状）
+  const lo = mainLo(), hi = mainHi();
+  if (D.clk.t >= lo + 0.02 && D.clk.t <= hi - 0.05){
+    const lt = D.clk.t - lo;
+    clockStop();
+    setVideoTime(lt);
+    lockLayout(); applyLayout();
+    video.play().catch(() => {});
+    return;
+  }
+  tickTracks(false);
+  draw();
+  if (now - D.clk.rep > 1000){                 // 机标调度只要知道「在看哪」，1 s 一次够
+    D.clk.rep = now;
+    reportPlayhead(Math.max(0, Math.min(D.duration || 0, D.clk.t - lo)), true);
+  }
+  if (D.clk.t >= r[1] - 1e-3){                 // 时间轴到头
+    clockStop(); tickTracks(true); draw(); return;
+  }
+  D.clk.raf = requestAnimationFrame(clockTick);
+}
+function clockStart(tt){
+  if (D.clk.on || D.fpsMode) return;
+  if (!D.tracks || D.tracks.length < 2){       // 只有一条轨：越界就是没内容，不接管
+    syncPlayBtn(); return;
+  }
+  const r = tlRange();
+  D.clk.t = Math.max(r[0], Math.min(r[1] - 1e-3, (tt == null) ? phNow() : tt));
+  D.ph = D.clk.t;
+  if (!video.paused){
+    D.selfPause = true;                        // 程序自己停的主视频，别当用户接管
+    try { video.pause(); } catch(_){}
+    D.selfPause = false;
+  }
+  D.clk.on = true; D.clk.wall = performance.now(); D.clk.rep = 0;
+  lockLayout(); applyLayout();
+  syncTracks(true);
+  syncPlayBtn();
+  D.clk.raf = requestAnimationFrame(clockTick);
+}
+/* 播放/暂停的唯一入口：主视频有内容就走 video，没内容就走项目时钟 */
+function projectPlay(){
+  if (D.fpsMode) return;
+  if (D.clk.on) return;
+  const tt = phNow(), lo = mainLo(), hi = mainHi();
+  if (tt >= hi - 0.05 || tt < lo - 1e-3){ clockStart(tt); return; }
+  video.play().catch(() => {});
+}
+function projectPause(){
+  const wasClock = D.clk.on;
+  clockStop();
+  if (!video.paused) video.pause();
+  else if (wasClock){
+    const host = $('mtracks');
+    if (host) for (const el of host.children){ if (!el.paused) el.pause(); }
+  }
+  D.ph = phNow();
+  syncPlayBtn();
 }
 
 function tlRange(){
@@ -5788,6 +5898,7 @@ function setTracks(list, j){
   D.tracks = out.filter((tr, i) => i === 0 || (tr.path && tr.name));
   D.layoutLock = null;
   D.tdrag = null;
+  clockStop();                       // 换项目：旧的播放接管要松开
   D.ph = null;                       // 换项目：播放头由第一视频重新初始化
   D.courtTrack = 0;                  // 标定层默认贴主视频
   D.courtPick = {i: 0, k: D.tracks[0].courts.length ? 0 : -1};
@@ -5966,8 +6077,9 @@ function syncTracks(force){
       try { el.currentTime = local; } catch(_){}
     }
     if (el.playbackRate !== (D.rate || 1)) el.playbackRate = D.rate || 1;
-    if (!video.paused && el.paused) el.play().catch(() => {});
-    if (video.paused && !el.paused) el.pause();
+    const playing = projectPlaying();          // 项目时钟在跑也算「在播」
+    if (playing && el.paused) el.play().catch(() => {});
+    if (!playing && !el.paused) el.pause();
   }
 }
 let _lastLayoutAt = 0;
@@ -6138,14 +6250,14 @@ function drawVideoLanes(G){
       const b0 = xT((+tr.offset || 0) + (k + 1 < cs.length ? cs[k + 1].t : (tr.dur || 0)));
       const xa2 = Math.max(PADL, a0), xb2 = Math.min(W - PADR, b0);
       if (xb2 > xa2 + 1){
-        ctx.fillStyle = 'rgba(90,209,160,.5)';
-        ctx.fillRect(xa2, y + h - 3, xb2 - xa2, 3);
+        ctx.fillStyle = 'rgba(62,224,143,.62)';
+        ctx.fillRect(xa2, y + h - 4, xb2 - xa2, 4);
       }
     }
     for (const c of cs){
       const x = xT((+tr.offset || 0) + c.t);
-      if (x < PADL - 8 || x > W - PADR + 8) continue;
-      drawCourtFlag(x, y + h - 12);
+      if (x < PADL - 3 || x > W - PADR + 4) continue;
+      drawCourtFlag(x, y + h - 3);
     }
     // 左键提示：拖动改开头位置
     ctx.strokeStyle = 'rgba(255,255,255,.04)';
@@ -6159,18 +6271,34 @@ function clipText(s, maxW){
   while (a.length > 1 && ctx.measureText(a + '…').width > maxW){ a = a.slice(0, -1); b++; }
   return a + '…';
 }
-function drawCourtFlag(x, y){
+/* 场地标定图标：16×20 的大旗子（画在缩略图之上，压缩略图上也一眼能看到）。
+   yBase 是旗杆底端；旗子向上生长，返回它的命中矩形（右键菜单用）。 */
+const FLAG_W = 16, FLAG_H = 20;
+function drawCourtFlag(x, yBase){
+  const top = yBase - FLAG_H;
   ctx.save();
-  ctx.fillStyle = '#5ad1a0';
-  ctx.strokeStyle = '#062e20';
+  // 深色圆角底：缩略图颜色很杂，没有底色旗子会糊进画面
+  ctx.fillStyle = 'rgba(5,20,14,.80)';
+  ctx.strokeStyle = 'rgba(0,0,0,.75)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(x, y); ctx.lineTo(x + 8, y); ctx.lineTo(x + 8, y + 6);
-  ctx.lineTo(x + 4, y + 3.5); ctx.lineTo(x, y + 9);
-  ctx.closePath(); ctx.fill(); ctx.stroke();
-  // 一条细杆，让旗子在缩略图上也一眼能看到
-  ctx.strokeStyle = 'rgba(90,209,160,.85)'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(x + .5, y); ctx.lineTo(x + .5, y + 9); ctx.stroke();
+  if (ctx.roundRect) ctx.roundRect(x - 2.5, top - 2.5, FLAG_W + 5, FLAG_H + 5, 4);
+  else ctx.rect(x - 2.5, top - 2.5, FLAG_W + 5, FLAG_H + 5);
+  ctx.fill(); ctx.stroke();
+  // 旗杆
+  ctx.strokeStyle = '#eafff4'; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x + 2, top + 2); ctx.lineTo(x + 2, yBase - 2); ctx.stroke();
+  // 旗面
+  ctx.beginPath();
+  ctx.moveTo(x + 3.5, top + 2.5);
+  ctx.lineTo(x + FLAG_W, top + 6.5);
+  ctx.lineTo(x + 3.5, top + 11.5);
+  ctx.closePath();
+  ctx.fillStyle = '#3ee08f'; ctx.fill();
+  ctx.strokeStyle = '#04241a'; ctx.lineWidth = 1.2; ctx.stroke();
+  // 旗面里的球场小记号（横线 = 网），让图标含义不靠颜色猜
+  ctx.strokeStyle = 'rgba(4,36,26,.85)'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(x + 8.5, top + 4.5); ctx.lineTo(x + 8.5, top + 9.5); ctx.stroke();
   ctx.restore();
 }
 
@@ -6227,8 +6355,14 @@ function trackRemove(i){
   if (i <= 0) return;
   const tr = D.tracks[i];
   if (!tr) return;
+  // 删轨会连带删掉这条轨道上的标定，先问一句（不删文件，但标定重建要花时间）
+  const cs = (tr.courts || []).length;
+  if (!confirm('删除轨道「' + tr.name + '」？\n\n视频文件不会删，只从项目里移除这条轨道。' +
+               (cs ? '\n这条轨道上的 ' + cs + ' 个场地标定会一起删掉。' : ''))) return;
   D.tracks.splice(i, 1);
   D.layoutLock = null;
+  if ((D.courtTrack || 0) >= D.tracks.length) D.courtTrack = 0;
+  if (D.courtPick && D.courtPick.i >= D.tracks.length) D.courtPick = {i: 0, k: -1};
   syncTrackEls();
   fitCanvas();
   applyLayout();
@@ -7139,6 +7273,12 @@ cv.addEventListener('pointerdown', e => {
       }
       return;
     }
+    // 按在场地旗子上：左键给「编辑 / 删除」菜单，不要当成拖动轨道
+    if (courtFlagNear(D.tracks[th.i], x) >= 0 && e.button === 0){
+      openTrackMenu(th.i, x, tOf(x), e.clientX, e.clientY);
+      e.preventDefault();
+      return;
+    }
     D.tdrag = {i: th.i, x0: e.clientX, off0: +D.tracks[th.i].offset || 0, moved: 0};
     cv.setPointerCapture(e.pointerId);
     return;
@@ -7321,6 +7461,7 @@ video.addEventListener('pause', () => {
   // 用户按了暂停：立刻交还画面控制权。
   // 机标照跑，但绝不能继续把播放头往扫描进度上拽（那是劫持播放）。
   // D.selfPause = 程序自己发的 pause（前台机标会主动暂停画面）→ 不算用户接管。
+  if (D.clk && D.clk.on) return;      // 项目时钟正在接管：video 本来就该是停的
   if (!D.selfPause){
     D.follow = false;
     seekTarget = null;               // 丢掉排队中的自动定位
@@ -7332,14 +7473,25 @@ video.addEventListener('pause', () => {
     if (host) for (const el of host.children){ if (!el.paused) el.pause(); }
   }
 });
+video.addEventListener('ended', () => {
+  // 主视频播完，但时间轴上还有内容（副机位更长）：交给项目时钟接着走
+  if (D.clk && D.clk.on) return;
+  const r = tlRange(), hi = mainHi();
+  if (r[1] <= hi + 0.2) return;
+  const probe = Math.min(r[1] - 0.01, hi + 0.05);
+  const more = (D.tracks || []).some((tr, i) => i > 0 && trackVisibleAt(tr, probe));
+  if (!more) return;
+  clockStart(hi + 0.001);
+});
 video.addEventListener('timeupdate', () => {
   if (video.paused) return;
+  if (D.clk && D.clk.on) return;              // 时钟接管时 video 停在边界，别覆盖播放头
   D.ph = (video.currentTime || 0) + OFF0();   // 主视频在播时它就是时钟
   reportPlayhead(video.currentTime || 0, true);
   tickTracks(false);
 });
 video.addEventListener('seeked', () => {
-  if (!video.paused) D.ph = (video.currentTime || 0) + OFF0();
+  if (!video.paused && !(D.clk && D.clk.on)) D.ph = (video.currentTime || 0) + OFF0();
   if (D.tracks && D.tracks.length > 1) tickTracks(true);
 });
 /* 播放条上的三个筛选复选框：
