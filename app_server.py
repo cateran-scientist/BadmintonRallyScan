@@ -3149,14 +3149,30 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             t, w = 0.0, 160
         w = max(64, min(480, w))
-        k = hashlib.sha1(('%s|%.2f|%d' % (key_of(path), t, w)).encode()).hexdigest()[:20]
+        # crop=x,y,w,h（都是 0~1 的归一化值）：有场地标定的轨道，缩略图要用裁剪后的画面
+        crop = None
+        try:
+            cs = (q.get('crop') or [''])[0]
+            if cs:
+                v = [float(x) for x in cs.split(',')]
+                if len(v) == 4 and v[2] > 0.01 and v[3] > 0.01:
+                    crop = [max(0.0, min(1.0, v[0])), max(0.0, min(1.0, v[1])),
+                            min(1.0, v[2]), min(1.0, v[3])]
+        except (TypeError, ValueError):
+            crop = None
+        ckey = '' if not crop else '|%s' % ','.join('%.3f' % x for x in crop)
+        k = hashlib.sha1(('%s|%.2f|%d%s' % (key_of(path), t, w, ckey)).encode()).hexdigest()[:20]
         out = os.path.join(CACHE_DIR, 'thumb_%s.jpg' % k)
         if not (os.path.isfile(out) and os.path.getsize(out) > 300):
             os.makedirs(CACHE_DIR, exist_ok=True)
             tmp = out + '.%d.part.jpg' % threading.get_ident()
+            vf = []
+            if crop:
+                vf.append('crop=iw*%.6f:ih*%.6f:iw*%.6f:ih*%.6f' % (crop[2], crop[3], crop[0], crop[1]))
+            vf.append('scale=%d:-2:flags=fast_bilinear' % w)
             cmd = [FFMPEG, '-y', '-hide_banner', '-loglevel', 'error',
                    '-ss', '%.2f' % t, '-i', path, '-frames:v', '1',
-                   '-vf', 'scale=%d:-2:flags=fast_bilinear' % w, '-q:v', '7', tmp]
+                   '-vf', ','.join(vf), '-q:v', '7', tmp]
             try:
                 subprocess.run(cmd, timeout=120, capture_output=True,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
