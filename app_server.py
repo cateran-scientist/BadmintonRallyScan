@@ -1973,6 +1973,13 @@ def encode_clip_multi(spec):
               if isinstance(t, dict) and t.get('path') and os.path.isfile(t['path'])]
     if len(tracks) < 2:
         raise RuntimeError('多轨导出至少需要两路视频')
+    # 有没有声音要按文件实际内容判：state 里的旧条目没有 aud 字段、前端会兜底成「有声音」，
+    # 真没音轨的片子会让 filter_complex 里 [i:a] 指向不存在的流，整段导出直接失败。
+    for t in tracks:
+        try:
+            t['hasAudio'] = bool(probe(t['path']).get('has_audio'))
+        except Exception:
+            pass
     try:
         start = float(spec.get('start') or 0)
         end = float(spec.get('end') or 0)
