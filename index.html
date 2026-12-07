@@ -5952,26 +5952,54 @@ function syncTrackEls(){
 }
 
 /* ---------- 画面排版（并列 / 裁剪） ---------- */
-function pickLayout(n, aw, ah, aspects){
+/* 排版：同一个排法里所有画面用**同一个缩放**（高度一致、宽度按各自比例），
+   再把各格按比例拼起来。
+   旧算法是「先把区域等分成 cols×rows 格子，再在格子里 contain」——
+   格子宽度是平均分的，16:9 的横屏一定被格宽卡住，剩下的下半截格子全空着，
+   旁边比例窄的画面（竖屏手机、长焦机位）也借不到那个空间。
+   现在按「宽度之和装满」来分：一组里最宽的那行决定缩放，高度方向才是真正的上限。*/
+function pickLayout(n, aw, ah, aspects, gap){
+  gap = (gap === undefined) ? 6 : gap;
+  const asp = k => (aspects[k] > 0 ? aspects[k] : 16 / 9);
   let best = null;
   for (let cols = 1; cols <= n; cols++){
     const rows = Math.ceil(n / cols);
-    const cw = Math.floor(aw / cols), ch = Math.floor(ah / rows);
-    if (cw < 40 || ch < 40) continue;
-    let area = 0;
-    for (let i = 0; i < n; i++){
-      const a = aspects[i] || 16 / 9;
-      area += Math.min(cw, ch * a) * Math.min(ch, cw / a);
+    let maxRowA = 0, sumA = 0;
+    for (let r = 0; r < rows; r++){
+      const k0 = r * cols, k1 = Math.min(n, k0 + cols);
+      let rowA = 0;
+      for (let k = k0; k < k1; k++) rowA += asp(k);
+      maxRowA = Math.max(maxRowA, rowA);
+      sumA += rowA;
     }
-    if (!best || area > best.area) best = {cols, rows, cw, ch, area};
+    // 宽：最挤的那一行要装得下；高：rows 行加行间距要装得下
+    const s = Math.min((aw - gap * (cols - 1)) / maxRowA,
+                       (ah - gap * (rows - 1)) / rows);
+    if (!(s > 24) || !isFinite(s)) continue;
+    const area = s * s * sumA;                 // 各画面面积之和
+    if (!best || area > best.area) best = {cols, rows, s, area};
   }
-  if (!best) best = {cols: 1, rows: 1, cw: aw, ch: ah, area: 0};
+  if (!best) best = {cols: 1, rows: 1, s: Math.max(24, Math.min(aw, ah)), area: 0};
+
+  // 每行按各自宽度居中，整体按总高居中
+  const s = best.s;
   const cells = [];
-  for (let i = 0; i < n; i++){
-    cells.push([(i % best.cols) * best.cw, Math.floor(i / best.cols) * best.ch,
-                best.cw, best.ch]);
+  const totalH = best.rows * s + gap * (best.rows - 1);
+  const y0 = (ah - totalH) / 2;
+  for (let r = 0; r < best.rows; r++){
+    const k0 = r * best.cols, k1 = Math.min(n, k0 + best.cols);
+    let rowW = 0;
+    for (let k = k0; k < k1; k++) rowW += s * asp(k);
+    rowW += gap * (k1 - k0 - 1);
+    let x = (aw - rowW) / 2;
+    for (let k = k0; k < k1; k++){
+      const w = s * asp(k);
+      cells.push([Math.round(x), Math.round(y0 + r * (s + gap)),
+                  Math.round(w), Math.round(s)]);
+      x += w + gap;
+    }
   }
-  return {cols: best.cols, rows: best.rows, cells};
+  return {cols: best.cols, rows: best.rows, s, cells};
 }
 function placeVideo(el, box, crop, vw, vh){
   if (!el) return null;
@@ -6033,7 +6061,8 @@ function applyLayout(){
   const vhOrig = video.videoHeight || D.tracks[0].h || 1080;
   parts.forEach((p, k) => {
     const c = lay.cells[k];
-    const box = {x: c[0] + 4, y: c[1] + 2, w: c[2] - 8, h: c[3] - 4};
+    // 格子已经是精确比例、彼此留了 gap，这里不再内缩（内缩会让画面再缩小一圈）
+    const box = {x: c[0], y: c[1], w: c[2], h: c[3]};
     const el = p.i === 0 ? video : $('mtracks').children[p.i - 1];
     const crop = cropBoxOfFor(p.tr, tt);
     const dw = p.i === 0 ? vwOrig : (p.tr.w || 1280);
