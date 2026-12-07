@@ -21,6 +21,10 @@
   #stage{flex:1;min-height:0;background:#000;position:relative;display:flex;
          align-items:center;justify-content:center}
   video{max-width:100%;max-height:100%;display:block}
+  /* 多机位：其它轨道的画面铺在同一个 stage 上，各自被裁到自己的格子里 */
+  #mtracks{position:absolute;inset:0;pointer-events:none;z-index:1}
+  #mtracks video{position:absolute;left:0;top:0;max-width:none;max-height:none;
+        display:block;pointer-events:none;background:#000}
   #smoothCv{position:absolute;display:none;pointer-events:none;z-index:2;background:#000}
   #roiCv{position:absolute;pointer-events:none;z-index:3;display:none;touch-action:none;
          background:transparent !important;cursor:default}
@@ -126,6 +130,12 @@
   #tlhead .lg-evt svg{width:9px;height:11px;flex:none}
   #tlhead label{cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px;white-space:nowrap}
   #tlhead label input{margin:0}
+  #tlhead .tl-sec{color:#cfd8e3;font-weight:600;letter-spacing:.5px}
+  #tlhead .tl-btn{flex:none;padding:1px 8px;font-size:12px;border-radius:5px;
+        background:#252c35;border:1px solid #3a4552;color:#e6edf3;cursor:pointer}
+  #tlhead .tl-btn:hover{background:#2f3844}
+  #tlhead .tl-btn:disabled{opacity:.45;cursor:default}
+  #tlhead .tl-gap{flex:none;width:12px}
   #tlhead .sp{flex:1}
   canvas{width:100%;height:440px;display:block;border-radius:5px;background:#10141a;cursor:crosshair}
   aside{flex:none;width:320px;border-left:1px solid var(--line);background:var(--panel2);
@@ -231,6 +241,7 @@
     <div id="stage" tabindex="0">
       <div id="empty">点击右侧「打开视频」选择文件</div>
       <video id="v" preload="auto" playsinline></video>
+      <div id="mtracks" aria-hidden="true"></div>
       <canvas id="roiCv" aria-hidden="true"></canvas>
       <canvas id="dbgCv" aria-hidden="true"></canvas>
       <canvas id="loupeCv" aria-hidden="true"></canvas>
@@ -350,6 +361,12 @@
     </div>
     <div id="tlbox">
       <div id="tlhead">
+        <span class="tl-sec">视频</span>
+        <button id="tvidAdd" class="tl-btn" type="button"
+                title="加入一条视频轨道：在运行服务的这台电脑上选文件">+</button>
+        <button id="tvidAlign" class="tl-btn" type="button"
+                title="用每条轨道开头 10 秒的声音，在时间轴上前后 5 秒内找到它与第一轨对齐的位置">对齐</button>
+        <span class="tl-gap"></span>
         <span class="lg-evt" title="发球画（空心正三角）：人标的「无声发球」和机标的「发球画」都用这个符号" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>发球画</span>
         <span class="lg-evt" title="发球声（实心正三角）：人标的有声发球与机标的击球声同形" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>发球声</span>
         <span class="lg-evt" title="击球画（空心正三角）：人标的「无声击球」用空心红三角" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>击球画</span>
@@ -475,7 +492,7 @@ const D = {
   fpsMode: false,     // 速度档「1fps」：不是倍速，而是每秒推进一帧（见 setFpsMode）
   fpsPlay: false,     // 1fps 模式下是否正在推进（视频元素本身是暂停的）
   manual: [], auto: [], manEvents: [], showMan: false,
-  view0: 0, span: 600,
+  view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
   detStopped: false,  // 用户点过「终止」→ 结束提示不要写成「检测完成」
   detectedUntil: 0,   // 自动检测已处理到的位置（用于续测）
@@ -533,7 +550,11 @@ const D = {
   userMuted: false,          // 用户是否静音（0.25× 时会临时静音视频、改用慢放音轨）
   preservePitch: true,       // 播放控件「保音高」勾选状态
   slowAudioReady: false, slowAudioBuilding: false,   // 0.25× 保音高慢放音频
-  slowVariant: 'crisp'       // 慢放音色（rubberband 参数）：crisp/mixed/smooth/long
+  slowVariant: 'crisp',      // 慢放音色（rubberband 参数）：crisp/mixed/smooth/long
+  /* 多视频轨道：tracks[0] 恒为主视频（不可删、只有一条场地标定，2026-12-08 定）。
+     offset = 该视频自己的 0:00 落在时间轴上的位置（秒，可负）。 */
+  tracks: [], tdrag: null, trackCell: [], courtPick: null, thumbTick: 0,
+  alignBusy: false
 };
 
 /* ---------- 通用 ---------- */
@@ -722,13 +743,15 @@ function updateLive(){
    等红线重新出现在视口里（用户把它带回来了）再恢复跟随。 */
 function ensurePlayheadVisible(){
   if (!D.path || !W || !D.duration) return;
-  const t = video.currentTime || 0;
+  const t = video.currentTime || 0;             // 第一视频本地时间
+  const tt = t + OFF0();                        // 时间轴时间
   const v0 = D.view0, v1 = v0 + D.span;
-  if (t >= v0 && t <= v1){ D.viewAuto = true; return; }
+  if (tt >= v0 && tt <= v1){ D.viewAuto = true; return; }
   if (!D.viewAuto) return;
-  if (D.span >= D.duration - 0.01){ D.view0 = 0; return; }
-  const frac = t < v0 ? 0.08 : 0.92;
-  D.view0 = Math.max(0, Math.min(D.duration - D.span, t - D.span * frac));
+  const r = tlRange();
+  if (D.span >= (r[1] - r[0]) - 0.01){ D.view0 = r[0]; return; }
+  const frac = tt < v0 ? 0.08 : 0.92;
+  D.view0 = Math.max(r[0], Math.min(r[1] - D.span, tt - D.span * frac));
 }
 
 /* 播放/暂停图标切换 */
@@ -1315,8 +1338,8 @@ video.onloadedmetadata = () => {
   if (isFinite(md) && md > 0 &&
       (!D.duration || Math.abs(md - D.duration) <= Math.max(2, D.duration * 0.02)))
     D.duration = Math.round(md * 100) / 100;
-  if (!D.span || D.span > D.duration) D.span = D.duration;
-  if (D.span >= D.duration) D.view0 = 0;
+  if (!D.span) D.span = (tlRange()[1] - tlRange()[0]);
+  clampView();
   syncTimeBar(); fitCanvas();
 };
 video.addEventListener('durationchange', syncTimeBar);
@@ -2319,7 +2342,27 @@ function footFixTracks(key){
 /* 调试用：把某个变体的「追踪号 + 轨迹」（含框与关键点）发给服务端落盘到
    sig/pose_tracks_<变体>.json。离线排查时读这份文件即可，追踪号与页面完全一致，
    不必再离线复刻追踪器。控制台里可手动调 dumpPoseTracks('ylp640_256') 重写。 */
-async function dumpPoseTracks(key){
+/* ★ 必须串行：一次落盘就是十几 MB 的上传，两三个变体并发下发会把浏览器的
+   6 条连接全占住，主视频流（/video）排在后面等，首屏就黑半天。
+   这里把 dump 串成一条链，同一变体重复触发也只留最后一次。 */
+let dumpChain = null;
+const dumpPending = new Set();
+function dumpPoseTracks(key){
+  dumpPending.add(key);
+  if (dumpChain) return dumpChain;
+  dumpChain = (async () => {
+    let last = null;
+    while (dumpPending.size){
+      const k = dumpPending.values().next().value;
+      dumpPending.delete(k);
+      last = await dumpOne(k);
+    }
+    dumpChain = null;
+    return last;
+  })();
+  return dumpChain;
+}
+async function dumpOne(key){
   const tr = D.vtracks && D.vtracks[key];
   if (!tr || !tr.tracks || !tr.tracks.length) return null;
   const rows = [];
@@ -3510,8 +3553,20 @@ function saveCourtSoon(){
   clearTimeout(courtSaveT);
   courtSaveT = setTimeout(() => {
     if (!D.path) return;
+    const data = normCourt({lines: courtData.lines, net_px: courtData.netPx});
+    const p = D.courtPick;
+    if (p && p.i != null && D.tracks[p.i] && D.tracks[p.i].courts[p.k]){
+      D.tracks[p.i].courts[p.k].court = data;
+    } else if (D.tracks[0] && !(D.tracks[0].courts || []).length){
+      // 老项目从右侧「球场标定」面板直接开画：给主轨补一条 t=0 的标定
+      D.tracks[0].courts = [{t: 0, court: data}];
+      D.courtPick = {i: 0, k: 0};
+    }
+    const mc = (D.tracks[0] && D.tracks[0].courts[0]) ? D.tracks[0].courts[0].court : data;
+    // 一次请求同时写 court（老字段，机标/脚点只认它）和 tracks，避免两次请求互相盖回
     fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({path: D.path, court: {lines: courtData.lines, net_px: courtData.netPx}})}).catch(() => {});
+      body: JSON.stringify({path: D.path, court: mc, tracks: tracksPayload()})}).catch(() => {});
+    applyLayout();
   }, 350);
 }
 function setCourtEdit(on){
@@ -3741,7 +3796,11 @@ if (dbgAny()) applyPeopleAlgo();
   requestAnimationFrame(dbgFrameLoop);
 })();
 // 场地线改为纯手工标定（自动检测已移除）
-$('courtEditBtn').onclick = () => setCourtEdit(!courtEdit);
+$('courtEditBtn').onclick = () => {
+  const was = courtEdit;
+  setCourtEdit(!courtEdit);
+  if (was) saveCourtSoon();          // 点「完成」＝ 落盘这次标定
+};
 $('courtAddBtn').onclick = () => {
   if (!courtEdit) setCourtEdit(true);
   // 在画面中间加一条水平参考线（unknown），用户拖到目标位置后右键设类别
@@ -3859,8 +3918,11 @@ function activateListItem(i, t){
   D.playTo = (D.curKind === 'list' && !isWholeItem(g))
     ? Math.min(D.duration, g.end) : null;
   video.currentTime = Math.max(0, Math.min(D.duration || g.end, t));
-  if (D.duration && (t < D.view0 || t > D.view0 + D.span))
-    D.view0 = Math.max(0, Math.min(Math.max(0, D.duration - D.span), t - D.span * 0.3));
+  const _tt = t + OFF0();
+  if (D.duration && (_tt < D.view0 || _tt > D.view0 + D.span)){
+    const _r = tlRange();
+    D.view0 = Math.max(_r[0], Math.min(_r[1] - D.span, _tt - D.span * 0.3));
+  }
   D.viewAuto = true;
   markPlayingRow(); draw(); saveCurState();
 }
@@ -4466,6 +4528,7 @@ function applyOpen(j){
   video.load();
   D.fps = j.video.fps > 1 ? j.video.fps : 30;
   D.token = j.token; D.proxyToken = j.proxyToken || null;
+  setTracks(j.state.tracks, j);
   // 换视频：停掉上一部片的 0.25× 慢放音轨，慢放缓存按视频区分
   slowAudUrl = ''; D.slowAudioReady = false; D.slowAudioBuilding = false;
   stopSlowAudio();
@@ -4546,17 +4609,25 @@ function applyOpen(j){
   const useOrig = j.playable || (hevcOk && !D.proxyToken);
   const src = useOrig ? ('/video?token=' + D.token) : (D.proxyToken ? ('/video?token=' + D.proxyToken) : null);
   if (src){
-    video.src = src;    D.span = (j.state.viewSpan > 0 ? j.state.viewSpan : j.video.duration);
-    if (D.span >= j.video.duration) D.view0 = 0; else D.view0 = j.state.viewStart || 0;
+    video.src = src;
+    D.spanFull = !(j.state.viewSpan > 0);
+    D.span = (j.state.viewSpan > 0 ? j.state.viewSpan : (tlRange()[1] - tlRange()[0]));
+    D.view0 = j.state.viewStart || 0;
+    clampView();
     video.addEventListener('loadedmetadata', () => {
       video.playbackRate = D.rate;
       const t0 = Math.min(j.state.time || 0, Math.max(0, j.video.duration - 0.1));
       D.autoSeekTo = t0;                    // 恢复上次的播放位置：不是用户改位置
       video.currentTime = t0;
       fitCanvas();
+      applyLayout();
+      tickTracks(true);
     }, {once: true});
     video.addEventListener('loadeddata', () => {
       if (D.rate === 0.5) smoothEnable();
+      draw();                    // 主画面已就绪，这时才让缩略图开始排队抽帧
+      syncTracks(true);
+      applyLayout();
     }, {once: true});
     if (useOrig && !j.playable){
       // 直接放原始文件失败（浏览器其实解不了这个码）→ 退回转码副本
@@ -4999,6 +5070,8 @@ $('playSelBtn').onclick = () => {
   const chosen = selectedRallies();
   playBatch(chosen.length ? chosen : listSorted());
 };
+$('tvidAdd').onclick = () => trackPick();
+$('tvidAlign').onclick = () => alignTracks();
 $('shareSelBtn').onclick = () => {
   const chosen = selectedRallies();
   shareBatch(chosen.length ? chosen : listSorted());
@@ -5076,8 +5149,11 @@ function playOne(g, from){
   seeking = false; seekTarget = null; clearTimeout(seekTimer);
   if (Math.abs(video.currentTime - aIn) > 0.06) video.currentTime = aIn;
   video.play().catch(() => {});
-  if (D.view0 + D.span < g.start || D.view0 > g.end)
-    D.view0 = Math.max(0, Math.min(Math.max(0, D.duration - D.span), g.start - D.span * 0.3));
+  const _tt = g.start + OFF0();
+  if (D.view0 + D.span < _tt || D.view0 > g.end + OFF0()){
+    const _r = tlRange();
+    D.view0 = Math.max(_r[0], Math.min(_r[1] - D.span, _tt - D.span * 0.3));
+  }
   D.listActiveKey = null;          // 主动播放：无论高亮条目是否变化都滚回视口
   markPlayingRow(); draw(); saveCurState();
 }
@@ -5325,6 +5401,62 @@ function openManMenu(t, x, clientX, clientY){
   menu.style.left = Math.min(clientX, window.innerWidth - rect.width - 8) + 'px';
   menu.style.top = Math.min(clientY, window.innerHeight - rect.height - 8) + 'px';
 }
+/* 视频轨道菜单：新增 / 编辑 / 删除场地标线（每轨可多段，主轨只能一条） */
+function openTrackMenu(i, x, localT, clientX, clientY){
+  const tr = D.tracks[i];
+  if (!tr) return;
+  // 传进来的是「第一视频本地时间」；场地标定的 t 存的是「该轨本地时间」，先换算
+  localT = localT + OFF0() - (+tr.offset || 0);
+  let near = -1, bd = 10;
+  (tr.courts || []).forEach((c, k) => {
+    const d = Math.abs(xT((+tr.offset || 0) + c.t) - x);
+    if (d < bd){ bd = d; near = k; }
+  });
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'head';
+  head.textContent = '轨道 ' + (i + 1) + ' · ' + fmt(localT);
+  menu.appendChild(head);
+  if (near >= 0){
+    const c = tr.courts[near];
+    const ed = document.createElement('div');
+    ed.textContent = '编辑场地标线 · ' + fmt(c.t);
+    ed.onclick = ev => {
+      ev.stopPropagation(); menu.style.display = 'none';
+      useCourtPick(i, near); setCourtEdit(true);
+      toast('编辑 ' + fmt(c.t) + ' 起的场地标定，完成后点「完成」', 4000);
+    };
+    menu.appendChild(ed);
+    const del = document.createElement('div');
+    del.textContent = '✕ 删除场地标线 · ' + fmt(c.t);
+    del.onclick = ev => {
+      ev.stopPropagation(); menu.style.display = 'none';
+      deleteCourtAt(i, near);
+    };
+    menu.appendChild(del);
+    const sep = document.createElement('div'); sep.className = 'sep';
+    menu.appendChild(sep);
+  }
+  const add = document.createElement('div');
+  add.textContent = '新增场地标线 · ' + fmt(localT);
+  add.onclick = ev => {
+    ev.stopPropagation(); menu.style.display = 'none';
+    addCourtAt(i, localT);
+  };
+  menu.appendChild(add);
+  if (i > 0){
+    const sep2 = document.createElement('div'); sep2.className = 'sep';
+    menu.appendChild(sep2);
+    const del2 = document.createElement('div');
+    del2.textContent = '✕ 移除这条轨道（不删文件）';
+    del2.onclick = ev => { ev.stopPropagation(); menu.style.display = 'none'; trackRemove(i); };
+    menu.appendChild(del2);
+  }
+  menu.style.display = 'block';
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = Math.min(clientX, window.innerWidth - rect.width - 8) + 'px';
+  menu.style.top = Math.min(clientY, window.innerHeight - rect.height - 8) + 'px';
+}
 document.addEventListener('click', e => {
   if (e.target.closest('#menu') || e.target.closest('#cv')) return;
   menu.style.display = 'none';
@@ -5351,14 +5483,53 @@ async function pollClip(){
   }
 }
 
+/* 分享回合：多机位时把参与的画面/声音一起导出。布局按「回合开始时」那一刻定，
+   之后不再变化（用户 2026-12-08 定）。返回 null 表示按原来的单轨导出。 */
+function clipTracksPayload(t0, t1){
+  if (!D.tracks || D.tracks.length < 2) return null;
+  const a = t0 + OFF0(), b = t1 + OFF0();
+  const parts = D.tracks.map((tr, i) => ({i, tr}))
+    .filter(p => p.tr.on && p.tr.dur > 0 &&
+      Math.min(b, (+p.tr.offset || 0) + p.tr.dur) > Math.max(a, +p.tr.offset || 0));
+  if (parts.length < 2) return null;
+  const aspects = parts.map(p => trackAspect(p.tr, a));
+  /* ★ 排版要按「屏幕上那块区域」算，导出画面才和眼睛看到的一致。
+     以前固定按 1280×720 算：16:9 两轨时「左右排」和「上下排」面积正好相等，
+     屏幕上（很扁的区域）选的是左右排，导出却选上下排，两边对不上。 */
+  const area = (D.layoutArea && D.layoutArea.aw > 1) ? D.layoutArea : {aw: 1280, ah: 720};
+  const lay = pickLayout(parts.length, area.aw, area.ah, aspects);
+  const sc = Math.min(1280 / area.aw, 720 / area.ah);
+  const even = v => Math.max(16, Math.round(v / 2) * 2);
+  const outW = Math.max(320, Math.min(1920, even(area.aw * sc)));
+  const outH = Math.max(240, Math.min(1080, even(area.ah * sc)));
+  return {
+    tracks: parts.map(p => {
+      const tr = p.tr;
+      const box = cropBoxOfFor(tr, a);
+      return {
+        path: tr.path, offset: +(+tr.offset || 0), muted: !!tr.muted,
+        dur: +tr.dur || 0, w: +tr.w || 0, h: +tr.h || 0,
+        hasAudio: tr.aud !== false,
+        crop: box ? [box.x, box.y, box.w, box.h] : null
+      };
+    }),
+    layout: {outW: outW, outH: outH,
+             cells: lay.cells.map(c => [Math.round(c[0] * sc), Math.round(c[1] * sc),
+                                        even(c[2] * sc), even(c[3] * sc)])}
+  };
+}
+
 async function shareRally(g){
   if (!D.path) return;
   if (D.sharing) return toast('正在导出，请稍候…');
   D.sharing = true;
   try{
     toast('正在导出 ' + fmt(g.start) + '–' + fmt(g.end) + ' …', 60000);
+    const body = {start: g.start, end: g.end, path: D.path};
+    const mt = clipTracksPayload(g.start, g.end);
+    if (mt){ body.tracks = mt.tracks; body.layout = mt.layout; }
     const r = await fetch('/api/clip/start', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({start: g.start, end: g.end, path: D.path})});
+      body: JSON.stringify(body)});
     const j = await r.json();
     if (!j.ok) return toast('导出失败：' + (j.error || ''), 4000);
     const path = j.cached ? j.path : await pollClip();
@@ -5383,8 +5554,11 @@ async function shareBatch(list){
     for (let i = 0; i < list.length; i++){
       const g = list[i];
       try{
+        const body = {start: g.start, end: g.end, path: D.path};
+        const mt = clipTracksPayload(g.start, g.end);
+        if (mt){ body.tracks = mt.tracks; body.layout = mt.layout; }
         const r = await fetch('/api/clip/start', {method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({start: g.start, end: g.end, path: D.path})});
+          body: JSON.stringify(body)});
         const j = await r.json();
         if (!j.ok){
           const msg = j.error || ('HTTP ' + r.status);
@@ -5420,13 +5594,664 @@ async function copyText(t){
   }
 }
 
+/* ================= 多视频轨道（同机多机位） =================
+   时间轴时间是「项目时间」，与任何一条视频都不绑定；每条轨道有自己的 offset。
+   内部所有标注时间仍然存「第一视频本地时间」，显示/换算时统一 + OFF0。
+   tracks[0] 恒为主视频：不可删、只有一条场地标定（2026-12-08 用户定的限制）。 */
+const OFF0 = () => (D.tracks && D.tracks[0] ? (+D.tracks[0].offset || 0) : 0);
+
+function tlRange(){
+  let a = 0, b = (D.duration || 0) + OFF0();
+  for (const tr of (D.tracks || [])){
+    if (!tr.on || !(tr.dur > 0)) continue;
+    a = Math.min(a, +tr.offset || 0);
+    b = Math.max(b, (+tr.offset || 0) + tr.dur);
+  }
+  if (b - a < 1) b = a + 1;
+  return [a, b];
+}
+function clampView(){
+  if (D.spanFull === undefined) D.spanFull = true;
+  const r = tlRange(), maxSpan = Math.max(1, r[1] - r[0]);
+  if (D.spanFull){                    // 没手动缩放过：始终显示全部轨道范围（加轨/拖轨后自动扩）
+    D.span = maxSpan; D.view0 = r[0];
+    return;
+  }
+  D.span = Math.max(1, Math.min(maxSpan, D.span || maxSpan));
+  D.view0 = Math.max(r[0], Math.min(Math.max(r[0], r[1] - D.span), D.view0 || 0));
+}
+function trackVisibleAt(tr, tt){
+  return !!tr && tr.on && tr.dur > 0 && tt >= (+tr.offset || 0) - 1e-6 &&
+         tt < (+tr.offset || 0) + tr.dur - 1e-6;
+}
+function courtOfTrackAt(tr, localT){
+  const cs = (tr && tr.courts) || [];
+  if (!cs.length) return null;
+  let best = cs[0];
+  for (const c of cs){
+    if (c.t <= localT + 1e-6) best = c; else break;
+  }
+  return best.court;
+}
+/* 临时借用全局 courtData 做几何计算（courtZones / homographyFromCourt 都只认它） */
+function withCourt(court, fn){
+  const old = courtData;
+  courtData = normCourt(court);
+  try { return fn(); } finally { courtData = old; }
+}
+/* 场地上方 6 m 的长方体（平面 + 高度各外扩 10%）投影后的轴对齐包围盒 */
+function cropBoxOf(court, vw, vh){
+  if (!court || !(vw > 0) || !(vh > 0)) return null;
+  return withCourt(court, () => {
+    const z = courtZones();
+    if (!z) return null;
+    const Hg = homographyFromCourt(z);
+    if (!Hg) return null;
+    const Hn = homographyFromNetPlane();
+    const P = Hn ? cameraFromPlanes(Hg, Hn) : null;
+    const ex = 0.05;                       // 每边 5% → 总尺寸 ×1.10
+    const xs = [-COURT_W * ex, COURT_W * (1 + ex)];
+    const ys = [-COURT_L * ex, COURT_L * (1 + ex)];
+    const zs = [0, 6.0 * 1.10];
+    const netPx = courtData.netPx || vh * 0.18;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const x of xs) for (const y of ys) for (const zz of zs){
+      let px, py;
+      if (P){
+        const p = projectP(P, x, y, zz);
+        if (!p || !isFinite(p[0]) || !isFinite(p[1])) continue;
+        px = p[0] * vw; py = p[1] * vh;
+      } else {
+        const g = applyH(Hg, x, y);
+        if (!g || !isFinite(g[0]) || !isFinite(g[1])) continue;
+        px = g[0] * vw;
+        py = g[1] * vh - zz * (netPx / 1.55);
+      }
+      if (!isFinite(px) || !isFinite(py)) continue;
+      x0 = Math.min(x0, px); x1 = Math.max(x1, px);
+      y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+    }
+    if (!isFinite(x0)) return null;
+    x0 = Math.max(0, Math.min(vw, x0)); x1 = Math.max(0, Math.min(vw, x1));
+    y0 = Math.max(0, Math.min(vh, y0)); y1 = Math.max(0, Math.min(vh, y1));
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 8 || h < 8) return null;
+    return {x: x0 / vw, y: y0 / vh, w: w / vw, h: h / vh};
+  });
+}
+function cropBoxOfFor(tr, tt){
+  const local = tt - (+tr.offset || 0);
+  const court = courtOfTrackAt(tr, local);
+  if (!court) return null;
+  const isMain = tr === D.tracks[0];
+  const vw = tr.w || (isMain ? video.videoWidth : 0);
+  const vh = tr.h || (isMain ? video.videoHeight : 0);
+  return cropBoxOf(court, vw, vh);
+}
+function trackAspect(tr, tt){
+  const box = cropBoxOfFor(tr, tt);
+  const vw = tr.w || (tr === D.tracks[0] ? (video.videoWidth || 1920) : 1280);
+  const vh = tr.h || (tr === D.tracks[0] ? (video.videoHeight || 1080) : 720);
+  if (box) return (box.w * vw) / (box.h * vh);
+  return vw / vh;
+}
+
+/* ---------- 轨道的增删 / 规范化 / 落盘 ---------- */
+function normTrackIn(t, i, main){
+  t = t || {};
+  const tr = {
+    path: i === 0 ? main.path : String(t.path || ''),
+    name: String(t.name || (i === 0 ? main.name : '')),
+    offset: +t.offset || 0,
+    on: t.on !== false,
+    muted: (typeof t.muted === 'boolean') ? t.muted : i > 0,
+    dur: +t.dur || 0, w: +t.w || 0, h: +t.h || 0,
+    token: t.token || '',
+    aud: t.aud !== false,
+    courts: []
+  };
+  const cs = Array.isArray(t.courts) ? t.courts.slice(0, 20) : [];
+  tr.courts = cs.map(c => ({t: Math.max(0, +c.t || 0), court: normCourt(c.court)}))
+                 .sort((a, b) => a.t - b.t);
+  if (i === 0 && tr.courts.length > 1) tr.courts = tr.courts.slice(0, 1);
+  return tr;
+}
+function setTracks(list, j){
+  const main = {
+    path: D.path, name: D.name,
+    dur: (j && j.video ? +j.video.duration : 0) || D.duration || 0,
+    w: (j && j.video ? +j.video.width : 0) || 0,
+    h: (j && j.video ? +j.video.height : 0) || 0
+  };
+  const out = [];
+  if (Array.isArray(list)){
+    for (let i = 0; i < Math.min(6, list.length); i++) out.push(normTrackIn(list[i], i, main));
+  }
+  if (!out.length) out.push(normTrackIn({}, 0, main));
+  const t0 = out[0];
+  t0.path = main.path; t0.name = main.name; t0.on = true; t0.muted = false;
+  if (!(t0.dur > 0)) t0.dur = main.dur;
+  if (!(t0.w > 0)) t0.w = main.w;
+  if (!(t0.h > 0)) t0.h = main.h;
+  D.tracks = out.filter((tr, i) => i === 0 || (tr.path && tr.name));
+  D.layoutLock = null;
+  D.tdrag = null;
+  D.courtPick = {i: 0, k: D.tracks[0].courts.length ? 0 : -1};
+  if (D.tracks[0].courts.length) setCourt(D.tracks[0].courts[0].court);
+  syncTrackEls();
+  fitCanvas();
+  applyLayout();
+}
+function tracksPayload(){
+  return D.tracks.map(tr => ({
+    path: tr.path, name: tr.name, offset: +(tr.offset || 0).toFixed(3),
+    on: !!tr.on, muted: !!tr.muted, aud: tr.aud !== false,
+    dur: +tr.dur || 0, w: +tr.w || 0, h: +tr.h || 0,
+    courts: (tr.courts || []).map(c => ({t: +c.t, court: c.court}))
+  }));
+}
+let trSaveT = 0;
+function saveTracksSoon(delay){
+  clearTimeout(trSaveT);
+  trSaveT = setTimeout(() => {
+    if (!D.path) return;
+    fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: D.path, tracks: tracksPayload()})}).catch(() => {});
+  }, delay == null ? 400 : delay);
+}
+function syncTrackEls(){
+  const host = $('mtracks');
+  if (!host) return;
+  const want = Math.max(0, D.tracks.length - 1);
+  while (host.children.length > want) host.removeChild(host.lastChild);
+  while (host.children.length < want){
+    const v = document.createElement('video');
+    // 其它机位只预取元数据：首屏带宽优先给主视频，等真的开始播再加载
+    v.preload = 'metadata'; v.playsInline = true; v.muted = true;
+    host.appendChild(v);
+  }
+  for (let i = 1; i < D.tracks.length; i++){
+    const el = host.children[i - 1], tr = D.tracks[i];
+    if (!el) continue;
+    const url = '/video?token=' + encodeURIComponent(tr.token || '');
+    if (el.dataset.path !== tr.path){
+      el.dataset.path = tr.path;
+      try { el.pause(); } catch(_){}
+      el.src = url;
+      el.load();
+    }
+    el.muted = !!tr.muted;
+    el.playbackRate = D.rate || 1;
+    el.style.display = 'block';
+  }
+}
+
+/* ---------- 画面排版（并列 / 裁剪） ---------- */
+function pickLayout(n, aw, ah, aspects){
+  let best = null;
+  for (let cols = 1; cols <= n; cols++){
+    const rows = Math.ceil(n / cols);
+    const cw = Math.floor(aw / cols), ch = Math.floor(ah / rows);
+    if (cw < 40 || ch < 40) continue;
+    let area = 0;
+    for (let i = 0; i < n; i++){
+      const a = aspects[i] || 16 / 9;
+      area += Math.min(cw, ch * a) * Math.min(ch, cw / a);
+    }
+    if (!best || area > best.area) best = {cols, rows, cw, ch, area};
+  }
+  if (!best) best = {cols: 1, rows: 1, cw: aw, ch: ah, area: 0};
+  const cells = [];
+  for (let i = 0; i < n; i++){
+    cells.push([(i % best.cols) * best.cw, Math.floor(i / best.cols) * best.ch,
+                best.cw, best.ch]);
+  }
+  return {cols: best.cols, rows: best.rows, cells};
+}
+function placeVideo(el, box, crop, vw, vh){
+  if (!el) return null;
+  const cw = (crop ? crop.w : 1) * vw, ch = (crop ? crop.h : 1) * vh;
+  const ox = (crop ? crop.x : 0) * vw, oy = (crop ? crop.y : 0) * vh;
+  const s = Math.min(box.w / cw, box.h / ch);
+  const sw = vw * s, sh = vh * s;
+  const left = box.x + (box.w - cw * s) / 2 - ox * s;
+  const top  = box.y + (box.h - ch * s) / 2 - oy * s;
+  el.style.position = 'absolute';
+  el.style.display = 'block';   // ★ 上一次排版曾把它设为 none（切成单画面），这里必须显式恢复
+  el.style.margin = '0'; el.style.maxWidth = 'none'; el.style.maxHeight = 'none';
+  el.style.left = left + 'px'; el.style.top = top + 'px';
+  el.style.width = sw + 'px'; el.style.height = sh + 'px';
+  const it = Math.max(0, box.y - top), il = Math.max(0, box.x - left);
+  const ib = Math.max(0, (top + sh) - (box.y + box.h));
+  const ir = Math.max(0, (left + sw) - (box.x + box.w));
+  const ins = [it, ir, ib, il];
+  el.style.clipPath = (it + ir + ib + il > 0.5)
+    ? 'inset(' + it + 'px ' + ir + 'px ' + ib + 'px ' + il + 'px)' : '';
+  return ins;
+}
+function applyOverlayClip(){
+  const c = D.trackCell[0];
+  const s = (c && c.inset && (c.inset[0] + c.inset[1] + c.inset[2] + c.inset[3] > 0.5))
+    ? 'inset(' + c.inset.map(v => v + 'px').join(' ') + ')' : '';
+  for (const el of [roiCv, dbgCv, smoothCv]) if (el) el.style.clipPath = s;
+}
+function applyLayout(){
+  if (!D.path || !D.tracks.length) return;
+  const stage = $('stage');
+  const vw0 = stage.clientWidth, vh0 = stage.clientHeight;
+  if (!vw0 || !vh0) return;
+  const barH = ($('videobar') && $('videobar').offsetHeight) || 46;
+  const aw = Math.max(80, vw0 - 8), ah = Math.max(60, vh0 - barH - 10);
+  const tt = (video.currentTime || 0) + OFF0();
+  let parts = [];
+  if (D.layoutLock && D.layoutLock.length){
+    parts = D.layoutLock.map(i => ({i, tr: D.tracks[i]})).filter(p => p.tr && p.tr.on);
+  }
+  if (!parts.length){
+    parts = D.tracks.map((tr, i) => ({i, tr})).filter(p => trackVisibleAt(p.tr, tt));
+  }
+  if (!parts.length) parts = [{i: 0, tr: D.tracks[0]}];
+  const aspects = parts.map(p => trackAspect(p.tr, tt));
+  const lay = pickLayout(parts.length, aw, ah, aspects);
+  D.trackCell = [];
+  D.layoutParts = parts;
+  const vwOrig = video.videoWidth || D.tracks[0].w || 1920;
+  const vhOrig = video.videoHeight || D.tracks[0].h || 1080;
+  parts.forEach((p, k) => {
+    const c = lay.cells[k];
+    const box = {x: c[0] + 4, y: c[1] + 2, w: c[2] - 8, h: c[3] - 4};
+    const el = p.i === 0 ? video : $('mtracks').children[p.i - 1];
+    const crop = cropBoxOfFor(p.tr, tt);
+    const dw = p.i === 0 ? vwOrig : (p.tr.w || 1280);
+    const dh = p.i === 0 ? vhOrig : (p.tr.h || 720);
+    const ins = placeVideo(el, box, crop, dw, dh);
+    D.trackCell[p.i] = {box, crop, el, inset: ins || [0, 0, 0, 0]};
+  });
+  for (let i = 1; i < D.tracks.length; i++){
+    const el = $('mtracks').children[i - 1];
+    if (!el) continue;
+    const on = parts.some(p => p.i === i);
+    if (!on){
+      el.style.display = 'none';
+      if (!el.paused) el.pause();
+    }
+  }
+  applyOverlayClip();
+  D.layoutCols = lay.cols;
+  D.layoutCells = lay.cells;
+  D.layoutArea = {aw, ah};
+}
+
+/* ---------- 多轨同步播放 ---------- */
+function syncTracks(force){
+  if (!D.tracks || D.tracks.length < 2) return;
+  const host = $('mtracks');
+  if (!host) return;
+  const tt = (video.currentTime || 0) + OFF0();
+  for (let i = 1; i < D.tracks.length; i++){
+    const el = host.children[i - 1], tr = D.tracks[i];
+    if (!el) continue;
+    const local = tt - (+tr.offset || 0);
+    const inRange = trackVisibleAt(tr, tt);
+    if (!inRange || !tr.dur){
+      if (!el.paused) el.pause();
+      continue;
+    }
+    if (force || Math.abs((el.currentTime || 0) - local) > 0.25){
+      try { el.currentTime = local; } catch(_){}
+    }
+    if (el.playbackRate !== (D.rate || 1)) el.playbackRate = D.rate || 1;
+    if (!video.paused && el.paused) el.play().catch(() => {});
+    if (video.paused && !el.paused) el.pause();
+  }
+}
+let _lastLayoutAt = 0;
+function tickTracks(force){
+  syncTracks(force);
+  const now = performance.now();
+  if (force || now - _lastLayoutAt > 200){
+    _lastLayoutAt = now;
+    applyLayout();
+  }
+}
+function lockLayout(){
+  if (!D.tracks.length) return;
+  const tt = (video.currentTime || 0) + OFF0();
+  D.layoutLock = D.tracks.map((tr, i) => i).filter(i => trackVisibleAt(D.tracks[i], tt));
+  if (!D.layoutLock.length) D.layoutLock = [0];
+}
+
+/* ---------- 时间轴缩略图 ----------
+   抽帧是 ffmpeg 随机 seek，磁盘（尤其网络盘）上很慢；如果一口气发十几个请求，
+   会把浏览器的连接全占满，主画面反而迟迟不出来。所以这里：主画面没就绪不请求、
+   最多 2 个在飞、其余排队。 */
+const THUMBS = new Map();
+const TH_QUEUE = [];
+let TH_FLY = 0;
+let thumbDrawT = null;
+function thumbLoaded(){
+  if (thumbDrawT) return;
+  thumbDrawT = setTimeout(() => { thumbDrawT = null; draw(); }, 140);
+}
+function pumpThumbQueue(){
+  while (TH_FLY < 2 && TH_QUEUE.length){
+    const q = TH_QUEUE.shift();
+    TH_FLY++;
+    const img = new Image();
+    THUMBS.set(q.key, img);
+    img.onload = () => { TH_FLY--; thumbLoaded(); pumpThumbQueue(); };
+    img.onerror = () => { TH_FLY--; THUMBS.delete(q.key); pumpThumbQueue(); };
+    img.src = '/api/thumb?path=' + encodeURIComponent(q.path) +
+              '&t=' + q.t.toFixed(2) + '&w=' + q.w;
+  }
+}
+function getThumb(path, t, w){
+  const key = path + '|' + t.toFixed(2) + '|' + w;
+  if (THUMBS.has(key)) return THUMBS.get(key);
+  if (!(video.readyState >= 2)) return null;    // 先把主画面让出来
+  THUMBS.set(key, null);                        // 占位：不要重复入队
+  TH_QUEUE.push({key, path, t: +t, w});
+  pumpThumbQueue();
+  return null;
+}
+function drawThumbs(tr, ln, xa, xb){
+  const pxPerSec = (W - PADL - PADR) / D.span;
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 240].find(s => s * pxPerSec >= 150) || 300;
+  const tw = Math.round(step * pxPerSec);
+  const th = ln.h - 6;
+  const t0 = Math.floor((D.view0 - (+tr.offset || 0)) / step) * step;
+  const tEnd = Math.min(tr.dur, D.view0 + D.span - (+tr.offset || 0));
+  for (let lt = t0; lt < tEnd; lt += step){
+    if (lt + step <= 0) continue;
+    if (lt < 0) continue;
+    const x = xT(lt + (+tr.offset || 0));
+    if (x + tw < xa || x > xb) continue;
+    // 取格子中点那一帧；最后一格可能超出片尾，往里收一点，别去请求不存在的时刻
+    const st2 = Math.min(lt + step * 0.5, Math.max(0, tr.dur - 0.05));
+    const img = getThumb(tr.path, st2, 128);
+    if (!img || !img.complete || !img.naturalWidth) continue;
+    // cover：按格子比例裁中间一条
+    const iw = img.naturalWidth, ih = img.naturalHeight;
+    const sc = Math.max(tw / iw, th / ih);
+    const sw = tw / sc, sh = th / sc;
+    const sx = (iw - sw) / 2, sy = (ih - sh) / 2;
+    const cx = Math.max(xa, x), cw2 = Math.min(x + tw, xb) - cx;
+    if (cw2 <= 0) continue;
+    ctx.drawImage(img, sx + (cx - x) / sc, sy, cw2 / sc, th / sc,
+                  cx, ln.y + 2, cw2, th);
+  }
+}
+
+/* ---------- 时间轴上的视频节：绘制 ---------- */
+function drawVideoLanes(G){
+  if (!G.tracks || !G.tracks.length) return;
+  ctx.font = '11px "Segoe UI",sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#8b97a6';
+  ctx.fillText('视频', LABX, G.vtitle.y + 8);
+
+  for (const ln of G.tracks){
+    const tr = D.tracks[ln.i];
+    if (!tr) continue;
+    const y = ln.y, h = ln.h;
+    // 轨道底
+    ctx.fillStyle = ln.i === 0 ? '#151b22' : '#131920';
+    ctx.fillRect(LABX + 4, y, W - PADL, h);
+    // 左侧栏
+    ctx.fillStyle = '#0c1015';
+    ctx.fillRect(0, y, PADL, h);
+    // checkbox
+    const bx = LABX, by = y + h / 2 - 6;
+    ctx.strokeStyle = tr.on ? '#4a8fd6' : '#55606e';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(bx + 0.5, by + 0.5, 11, 11);
+    if (tr.on){
+      ctx.strokeStyle = '#7fc4ff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(bx + 2.5, by + 6); ctx.lineTo(bx + 5, by + 9);
+      ctx.lineTo(bx + 9, by + 2.5); ctx.stroke();
+    }
+    let cx = bx + 16;
+    // 「-」只给非主轨
+    if (ln.i > 0){
+      ctx.strokeStyle = '#c26a6a'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(cx + 3, y + h / 2); ctx.lineTo(cx + 11, y + h / 2); ctx.stroke();
+      cx += 16;
+    }
+    // 喇叭
+    ctx.fillStyle = tr.muted ? '#5b6878' : '#9fd0ff';
+    const mx = cx + 6, my = y + h / 2;
+    ctx.beginPath();
+    ctx.moveTo(mx - 5, my - 2.5); ctx.lineTo(mx - 2, my - 2.5);
+    ctx.lineTo(mx + 1.5, my - 6); ctx.lineTo(mx + 1.5, my + 6);
+    ctx.lineTo(mx - 2, my + 2.5); ctx.lineTo(mx - 5, my + 2.5);
+    ctx.closePath(); ctx.fill();
+    if (tr.muted){
+      ctx.strokeStyle = '#c26a6a'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(mx + 3, my - 4); ctx.lineTo(mx + 7, my + 4); ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#9fd0ff'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(mx + 1, my, 4.5, -0.8, 0.8); ctx.stroke();
+    }
+    cx += 18;
+    // 名字
+    ctx.fillStyle = ln.i === 0 ? '#e6edf3' : '#cfd8e3';
+    ctx.font = '11.5px "Segoe UI",sans-serif';
+    const nameAvail = PADL - cx - 6;
+    if (nameAvail > 16) ctx.fillText(clipText(tr.name, nameAvail), cx, y + h / 2);
+
+    // 轨道区（缩略图 + 场地标定图标）
+    const xa = PADL, xb = W - PADR;
+    if (tr.dur > 0){
+      const x0 = xT(+tr.offset || 0), x1 = xT((+tr.offset || 0) + tr.dur);
+      const visA = Math.max(xa, x0), visB = Math.min(xb, x1);
+      if (visB > visA){
+        if (!tr.on){
+          ctx.fillStyle = 'rgba(255,255,255,.03)';
+          ctx.fillRect(visA, y + 1, visB - visA, h - 2);
+        } else {
+          ctx.save();
+          ctx.beginPath(); ctx.rect(visA, y + 1, visB - visA, h - 2); ctx.clip();
+          drawThumbs(tr, ln, visA, visB);
+          ctx.restore();
+        }
+        ctx.strokeStyle = tr.on ? '#2f3a47' : '#242c36';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0 + .5, y + 1.5, Math.max(1, x1 - x0 - 1), h - 3);
+      }
+    }
+    // 场地标定图标
+    for (const c of (tr.courts || [])){
+      const x = xT((+tr.offset || 0) + c.t);
+      if (x < PADL - 8 || x > W - PADR + 8) continue;
+      drawCourtFlag(x, y + h - 9);
+    }
+    // 左键提示：拖动改开头位置
+    ctx.strokeStyle = 'rgba(255,255,255,.04)';
+    ctx.beginPath(); ctx.moveTo(xa, y + h + 1.5); ctx.lineTo(xb, y + h + 1.5); ctx.stroke();
+  }
+}
+function clipText(s, maxW){
+  s = String(s || '');
+  if (ctx.measureText(s).width <= maxW) return s;
+  let a = s, b = 0;
+  while (a.length > 1 && ctx.measureText(a + '…').width > maxW){ a = a.slice(0, -1); b++; }
+  return a + '…';
+}
+function drawCourtFlag(x, y){
+  ctx.save();
+  ctx.fillStyle = '#5ad1a0';
+  ctx.strokeStyle = '#0f241b';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x, y); ctx.lineTo(x + 7, y); ctx.lineTo(x + 7, y + 5);
+  ctx.lineTo(x + 3.5, y + 3); ctx.lineTo(x, y + 7);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+/* ---------- 轨道行命中 ---------- */
+function trackHit(x, y){
+  const G = geom();
+  for (const ln of (G.tracks || [])){
+    if (y >= ln.y && y <= ln.y + ln.h) return {ln, i: ln.i};
+  }
+  return null;
+}
+function trackCtrlHit(x, y){
+  const hit = trackHit(x, y);
+  if (!hit) return null;
+  const tr = D.tracks[hit.i];
+  const by = hit.ln.y + hit.ln.h / 2 - 6;
+  if (x >= LABX - 3 && x <= LABX + 15 && y >= by - 3 && y <= by + 15)
+    return {kind: 'chk', i: hit.i};
+  let cx = LABX + 16;
+  if (hit.i > 0){
+    if (x >= cx - 2 && x <= cx + 16) return {kind: 'del', i: hit.i};
+    cx += 16;
+  }
+  if (x >= cx - 2 && x <= cx + 17) return {kind: 'mute', i: hit.i};
+  return null;
+}
+
+/* ---------- 视频轨道：加 / 删 / 对齐 ---------- */
+async function trackPick(){
+  if (!D.path) return toast('先打开视频');
+  if (D.tracks.length >= 6) return toast('最多 6 条视频轨道', 3000);
+  toast('请在电脑上选择第二个机位视频…', 4000);
+  let j;
+  try{ j = await (await fetch(apiUrl('/api/track/pick'))).json(); }
+  catch(e){ return toast('选择失败：' + e.message, 4000); }
+  if (j.cancelled) return;
+  if (j.error) return toast(j.error, 5000);
+  const tr = {
+    path: j.path, name: j.name, offset: 0, on: true, muted: true,
+    dur: +j.video.duration || 0, w: +j.video.width || 0, h: +j.video.height || 0,
+    token: j.token || '', aud: j.video.has_audio !== false, courts: []
+  };
+  D.tracks.push(tr);
+  syncTrackEls();
+  fitCanvas();
+  applyLayout();
+  saveTracksSoon(60);
+  toast('已加入 ' + tr.name + '（' + fmt(tr.dur) + '）。拖动它或用「对齐」放到正确位置', 5000);
+}
+function trackRemove(i){
+  if (i <= 0) return;
+  const tr = D.tracks[i];
+  if (!tr) return;
+  D.tracks.splice(i, 1);
+  D.layoutLock = null;
+  syncTrackEls();
+  fitCanvas();
+  applyLayout();
+  saveTracksSoon(60);
+  toast('已移除 ' + tr.name + '（文件没有删）', 3000);
+}
+async function alignTracks(){
+  if (D.alignBusy) return toast('正在对齐，请稍候…');
+  if (D.tracks.length < 2) return toast('只有一条轨道，不需要对齐', 3000);
+  D.alignBusy = true;
+  $('tvidAlign').disabled = true;
+  const main = D.tracks[0];
+  const base = OFF0();
+  let done = 0, fail = 0;
+  try{
+    for (let i = 1; i < D.tracks.length; i++){
+      const tr = D.tracks[i];
+      if (!tr.on || !tr.dur) continue;
+      const t = (+tr.offset || 0) - base;      // 第一视频本地时间
+      toast('正在对齐 ' + tr.name + ' …', 4000);
+      let j;
+      try{
+        j = await (await fetch(apiUrl('/api/align'), {method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({a: main.path, b: tr.path, t: t,
+                                win: 5, dur: Math.min(10, tr.dur)})})).json();
+      }catch(e){ fail++; toast('对齐失败：' + e.message, 4000); continue; }
+      if (!j.ok){ fail++; toast('对齐失败：' + (j.error || '未知原因'), 4000); continue; }
+      tr.offset = +((tr.offset || 0) + j.lag).toFixed(3);
+      done++;
+      toast('已对齐 ' + tr.name + '：' + (j.lag >= 0 ? '后移 ' : '前移 ') +
+            fmt(Math.abs(j.lag)) + '（可信度 ' + j.confidence + '）', 5000);
+      applyLayout();
+      await sleep(150);
+    }
+    if (done) saveTracksSoon(60);
+    if (!done && !fail) toast('没有已勾选、有内容的轨道需要对齐', 3000);
+  }finally{
+    D.alignBusy = false;
+    $('tvidAlign').disabled = false;
+    clampView(); draw();
+  }
+}
+
+/* ---------- 场地标定（每轨可多段） ---------- */
+function courtPickActive(){
+  const p = D.courtPick;
+  if (!p || p.i == null || p.k == null || p.k < 0) return null;
+  const tr = D.tracks[p.i];
+  if (!tr || !tr.courts || !tr.courts[p.k]) return null;
+  return {tr, c: tr.courts[p.k], i: p.i, k: p.k};
+}
+function useCourtPick(i, k){
+  const tr = D.tracks[i];
+  if (!tr || !tr.courts || !tr.courts[k]) return;
+  D.courtPick = {i, k};
+  setCourt(tr.courts[k].court);
+  courtInfoText();
+  draw();
+}
+function addCourtAt(i, localT){
+  const tr = D.tracks[i];
+  if (!tr) return;
+  if (i === 0 && (tr.courts || []).length >= 1){
+    toast('第一轨只允许一条场地标定（多机位以后再支持）', 5000);
+    return;
+  }
+  // 默认值：同轨时间最近的一条；没有就用第一轨当前的
+  let base = null;
+  const cs = (tr.courts || []).slice().sort((a, b) => a.t - b.t);
+  for (const c of cs){
+    if (!base || Math.abs(c.t - localT) < Math.abs(base.t - localT)) base = c;
+  }
+  const seed = base ? base.court
+    : (D.tracks[0].courts && D.tracks[0].courts.length ? D.tracks[0].courts[0].court : null);
+  const nc = {t: Math.max(0, +localT.toFixed(2)), court: normCourt(seed)};
+  tr.courts.push(nc);
+  tr.courts.sort((a, b) => a.t - b.t);
+  const k = tr.courts.indexOf(nc);
+  useCourtPick(i, k);
+  setCourtEdit(true);
+  saveTracksSoon(30);
+  toast('新增场地标定 @ ' + fmt(nc.t) + '：拖动端点/线身，右键线改类别，完成后点「完成」', 6000);
+}
+function deleteCourtAt(i, k){
+  const tr = D.tracks[i];
+  if (!tr || !tr.courts[k]) return;
+  const t = tr.courts[k].t;
+  tr.courts.splice(k, 1);
+  D.courtPick = {i, k: tr.courts.length ? 0 : -1};
+  if (tr.courts.length) setCourt(tr.courts[0].court);
+  setCourtEdit(false);
+  saveTracksSoon(30);
+  fitCanvas(); draw();
+  toast('已删除 ' + fmt(t) + ' 的场地标定', 3000);
+}
+
 /* ---------- 时间轴 ---------- */
 let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
 /* 左侧留出勾选框（11px）+ 轨道名。PADL 要能放下最长的轨道名「地面活动（帧差）」（11px 字体 ≈ 88px）
    → 20（name 起点）+ 88 + 留白 = 112 */
-const PADL = 112, PADR = 10, LABX = 20, CHK = 11;
-const xOf = t => PADL + (t - D.view0) / D.span * (W - PADL - PADR);
-const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
+const PADL = 156, PADR = 10, LABX = 20, CHK = 11;
+/* t 是「第一视频本地时间」；D.view0 是「时间轴时间」。两者差一个 OFF0（主轨偏移）。
+   这样既能画标注（老代码全用第一视频时间），又能让主轨自己左右挪。 */
+const xOf = t => PADL + (t + OFF0() - D.view0) / D.span * (W - PADL - PADR);
+const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span - OFF0();
+/* ★ 轨道区用的是「时间轴时间」（= 该轨 offset + 轨内时间），与第一视频无关；
+   而 xOf/tOf 吃的是「第一视频本地时间」。两者差一个 OFF0，主轨一旦被拖动就会错位，
+   所以轨道区一律走 xT/tT。 */
+const xT = tt => PADL + (tt - D.view0) / D.span * (W - PADL - PADR);
+const tT = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
 
 /* 轨道几何：人标轨道在最上端、高度加倍（勾选「人标」时显示）；
    「机标」轨道紧跟其后，同样高度加倍：上半部发球画/死球画，下半部击球声。
@@ -5438,6 +6263,18 @@ function geom(){
   const gap = 4;
   let y = 10;
   const g = {};
+  /* 视频节：一行小标题 + 每条轨道一行（40px：缩略图 34 + 间距） */
+  const trs = D.tracks || [];
+  if (trs.length){
+    g.vtitle = {y, h: 16};
+    y += 16 + 2;
+    g.tracks = [];
+    for (let i = 0; i < trs.length; i++){
+      g.tracks.push({y, h: 40, i});
+      y += 40 + gap;
+    }
+    y += 4;
+  }
   if (D.showMan){ g.man = {y, h: 32}; y += 32 + gap; }
   g.mix = {y, h: 32}; y += 32 + gap;
   g.px = [];
@@ -6034,23 +6871,27 @@ function draw(){
   ctx.fillStyle = '#10141a'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#0c1015'; ctx.fillRect(0, 0, PADL, H);
 
-  // 刻度
+  // 刻度：这里迭代的是「时间轴时间」，与任何一条视频无关（主轨可以有自己的偏移）
   const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300];
   const step = steps.find(s => s / D.span * (W - PADL - PADR) >= 55) || 600;
   ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'top';
-  for (let t = Math.ceil(D.view0 / step) * step; t <= D.view0 + D.span; t += step){
-    const x = xOf(t);
+  for (let tt = Math.ceil(D.view0 / step) * step; tt <= D.view0 + D.span; tt += step){
+    const x = PADL + (tt - D.view0) / D.span * (W - PADL - PADR);
     if (x < PADL) continue;
     ctx.strokeStyle = '#232b35';
     ctx.beginPath(); ctx.moveTo(Math.round(x) + .5, 8); ctx.lineTo(Math.round(x) + .5, G.axis); ctx.stroke();
     ctx.fillStyle = '#7d8896';
-    const s = Math.round(t);
-    const label = pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60);
+    const neg = tt < -0.001;
+    const s = Math.round(Math.abs(tt));
+    const label = (neg ? '-' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60);
     const tw = ctx.measureText(label).width;
     let lx = x + 3;
     if (lx + tw > W - 2) lx = W - tw - 2;
     ctx.fillText(label, lx, G.axis + 3);
   }
+
+  // 视频轨道（缩略图 + 场地标定图标）
+  drawVideoLanes(G);
 
   // 检测进度区（只在检测进行中显示）：扫过的区间都打斜纹。
   // 检测先扫 [起点,片尾] 再回片头补扫，第二遍开始时不能把第一遍的斜纹抹掉。
@@ -6188,6 +7029,14 @@ function laneToggleAt(y){
 
 cv.addEventListener('pointerdown', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (e.button === 2) return;              // 右键在 contextmenu 里单独处理
+  const th = trackHit(x, y);
+  if (th){
+    if (x < PADL) return;                  // 左栏控件在 pointerup 里处理
+    D.tdrag = {i: th.i, x0: e.clientX, off0: +D.tracks[th.i].offset || 0, moved: 0};
+    cv.setPointerCapture(e.pointerId);
+    return;
+  }
   if (x < PADL){                            // 轨道名这一栏：只在勾选框轨道上生效
     if (e.button === 0){
       const tg = laneToggleAt(y);
@@ -6195,27 +7044,78 @@ cv.addEventListener('pointerdown', e => {
     }
     return;
   }
-  if (e.button === 2) return;              // 右键在 contextmenu 里单独处理
   dragging = true; dragX = e.clientX; dragV0 = D.view0;
   cv.setPointerCapture(e.pointerId);
 });
 cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   hoverX = x;
-  cv.style.cursor = (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
+  if (D.tdrag){
+    const tr = D.tracks[D.tdrag.i];
+    if (tr){
+      const pxPerSec = (W - PADL - PADR) / D.span;
+      let off = D.tdrag.off0 + (e.clientX - D.tdrag.x0) / pxPerSec;
+      off = Math.round(off * 10) / 10;
+      const snap = 2.5 / pxPerSec;                    // 2.5px 内吸附
+      for (const cand of [0].concat(D.tracks.filter((_, k) => k !== D.tdrag.i)
+                                    .map(t => +t.offset || 0))){
+        if (Math.abs(off - cand) < snap) off = Math.round(cand * 10) / 10;
+      }
+      tr.offset = off;
+      D.tdrag.moved = Math.max(D.tdrag.moved, Math.abs(e.clientX - D.tdrag.x0));
+      applyLayout();
+      draw();
+    }
+    return;
+  }
+  const tc = trackCtrlHit(x, y);
+  cv.style.cursor = tc ? 'pointer'
+    : (trackHit(x, y) && x >= PADL) ? 'ew-resize'
+    : (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
-    D.view0 = Math.max(0, Math.min(Math.max(0, D.duration - D.span), D.view0));
+    clampView();
   }
   draw();
 });
 cv.addEventListener('pointerup', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const moved = Math.abs(e.clientX - dragX);
+  if (e.button === 2) return;
+  if (D.tdrag){
+    const d = D.tdrag;
+    D.tdrag = null;
+    dragging = false;
+    try { cv.releasePointerCapture(e.pointerId); } catch(_) {}
+    if (d.moved >= 3){
+      clampView(); applyLayout(); saveTracksSoon(80); draw();
+      return;
+    }
+    // 单击：先看是不是点到了左栏按钮
+    const c = trackCtrlHit(x, y);
+    if (c){
+      const tr = D.tracks[c.i];
+      if (c.kind === 'chk'){ tr.on = !tr.on; }
+      else if (c.kind === 'mute'){ tr.muted = !tr.muted; syncTrackEls(); }
+      else if (c.kind === 'del'){ trackRemove(c.i); return; }
+      D.layoutLock = null;
+      saveTracksSoon(60);
+      applyLayout(); fitCanvas(); draw();
+      return;
+    }
+    // 点在轨道空白：定位到该时刻
+    if (D.path){
+      D.playTo = null;
+      video.currentTime = Math.max(0, Math.min(D.duration, tOf(x)));
+      D.userSeekHold = true;
+      tickTracks(true);
+      draw();
+    }
+    return;
+  }
   dragging = false;
   try { cv.releasePointerCapture(e.pointerId); } catch(_) {}
-  if (e.button === 2) return;
   if (moved < 4 && x > PADL && D.path){
     const G = geom();
     const inLane = ln => ln && y >= ln.y - 3 && y <= ln.y + ln.h + 3;
@@ -6240,6 +7140,11 @@ cv.addEventListener('contextmenu', e => {
   e.preventDefault();
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const G = geom();
+  const th = trackHit(x, y);
+  if (D.path && th && x >= PADL){
+    openTrackMenu(th.i, x, tOf(x), e.clientX, e.clientY);
+    return;
+  }
   if (!D.path || !D.showMan || x < PADL || !G.man ||
       y < G.man.y - 3 || y > G.man.y + G.man.h + 3){
     menu.style.display = 'none';
@@ -6252,11 +7157,14 @@ cv.addEventListener('wheel', e => {
   e.preventDefault();
   if (!D.path) return;
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
-  const anchor = tOf(x);
+  const rng = tlRange();
+  const anchor = D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
   D.viewAuto = false;                         // 用户手动缩放：不再自动跟随红线
-  D.span = Math.max(5, Math.min(D.duration, D.span * (e.deltaY > 0 ? 1.35 : 0.74)));
+  D.spanFull = false;
+  D.span = Math.max(1, Math.min(Math.max(1, rng[1] - rng[0]),
+                                D.span * (e.deltaY > 0 ? 1.35 : 0.74)));
   D.view0 = anchor - (x - PADL) / (W - PADL - PADR) * D.span;
-  D.view0 = Math.max(0, Math.min(Math.max(0, D.duration - D.span), D.view0));
+  clampView();
   draw();
 }, {passive: false});
 
@@ -6298,6 +7206,9 @@ function maybeStartBgDetect(){
 video.addEventListener('play', () => {
   // 别的入口（点列表、批量播放）直接 video.play()：退出逐帧，按倍速正常播
   if (D.fpsMode){ const r = D.rate || 1; fpsModeExit(); setRate(r); }
+  lockLayout();              // 回合开始（这次播放起点）确定画面布局，之后不再变
+  applyLayout();
+  syncTracks(true);
   maybeSkipIdle(true); maybeStartBgDetect();
 });
 video.addEventListener('pause', () => {
@@ -6309,10 +7220,19 @@ video.addEventListener('pause', () => {
     seekTarget = null;               // 丢掉排队中的自动定位
   }
   reportPlayhead(video.currentTime || 0, false);
+  // 主轨停了，其它机位也一起停（不要留着声音）
+  if (D.tracks && D.tracks.length > 1){
+    const host = $('mtracks');
+    if (host) for (const el of host.children){ if (!el.paused) el.pause(); }
+  }
 });
 video.addEventListener('timeupdate', () => {
   if (video.paused) return;
   reportPlayhead(video.currentTime || 0, true);
+  tickTracks(false);
+});
+video.addEventListener('seeked', () => {
+  if (D.tracks && D.tracks.length > 1) tickTracks(true);
 });
 /* 播放条上的三个筛选复选框：
    回合 = 只播回合（跳过回合间），长回合 = 只播 ≥5s 的回合，人工 = 人工标注优先 */

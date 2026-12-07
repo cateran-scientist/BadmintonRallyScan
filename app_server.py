@@ -385,6 +385,84 @@ def normalize_court(c):
     return out
 
 
+# ---------------- 多视频轨道 ----------------
+# 一个「项目」仍然是第一视频（key 就是它的路径），tracks 存在该视频的状态里。
+# tracks[0] 恒为主视频：不可删、不能有多条场地标定（用户 2026-12-08 定）。
+# offset = 该视频自己的 0:00 落在时间轴上的位置（秒，可负）。
+MAX_TRACKS = 6
+
+
+def normalize_tracks(st, path):
+    """规范化 st['tracks']；旧项目没有 tracks 时用 st['court'] 迁移成第 1 轨的一条标定。
+
+    第一轨的 courts[0] 会回写到 st['court']，因为机标 / 脚点 / 显示仍然只认那一条单应。
+    """
+    main = os.path.abspath(path)
+    raw = st.get('tracks')
+    out = []
+    if isinstance(raw, list):
+        for i, tr in enumerate(raw[:MAX_TRACKS]):
+            if not isinstance(tr, dict):
+                continue
+            p = tr.get('path') or (main if i == 0 else '')
+            if not p:
+                continue
+            p = main if i == 0 else os.path.abspath(p)
+            courts = []
+            for c in (tr.get('courts') or [])[:20]:
+                if not isinstance(c, dict):
+                    continue
+                try:
+                    t = max(0.0, float(c.get('t', 0)))
+                except (TypeError, ValueError):
+                    t = 0.0
+                courts.append({'t': round(t, 2), 'court': normalize_court(c.get('court'))})
+            courts.sort(key=lambda x: x['t'])
+            try:
+                off = float(tr.get('offset') or 0.0)
+            except (TypeError, ValueError):
+                off = 0.0
+            out.append(dict(
+                path=p,
+                name=str(tr.get('name') or os.path.basename(p)),
+                offset=round(off, 3),
+                on=bool(tr.get('on', True)),
+                muted=bool(tr.get('muted', i > 0)),
+                aud=bool(tr.get('aud', True)),
+                dur=float(tr.get('dur') or 0.0),
+                w=int(tr.get('w') or 0), h=int(tr.get('h') or 0),
+                courts=courts))
+    if not out:
+        courts = []
+        if st.get('court'):
+            courts = [{'t': 0.0, 'court': normalize_court(st['court'])}]
+        out = [dict(path=main, name=os.path.basename(main), offset=0.0, on=True,
+                    muted=False, aud=True, dur=0.0, w=0, h=0, courts=courts)]
+    out[0]['path'] = main
+    out[0]['name'] = out[0]['name'] or os.path.basename(main)
+    # 主轨只能有一条场地标定（用户明确要求：现在禁止多机位，以后再做）
+    if len(out[0]['courts']) > 1:
+        out[0]['courts'] = out[0]['courts'][:1]
+    if out[0]['courts']:
+        st['court'] = out[0]['courts'][0]['court']
+    st['tracks'] = out
+    return out
+
+
+def court_at(track, t):
+    """该轨道在 t 时刻生效的场地标定：t 之前最近的一条；前面没有就用第一条。"""
+    cs = (track or {}).get('courts') or []
+    if not cs:
+        return None
+    best = None
+    for c in cs:
+        if float(c.get('t') or 0) <= t + 1e-6:
+            best = c
+        else:
+            break
+    return (best or cs[0]).get('court')
+
+
 def _court_line_feats(p1, p2, w, h):
     x1, y1 = p1[0] * w, p1[1] * h
     x2, y2 = p2[0] * w, p2[1] * h
@@ -1824,6 +1902,17 @@ def clip_path_of(path, a, e2):
     return outdir, os.path.join(outdir, name)
 
 
+def _pcm16(path, start, dur):
+    """从视频里取一段 16 kHz 单声道 PCM（float32），用于多轨音频对齐。"""
+    import numpy as np
+    cmd = [FFMPEG, '-hide_banner', '-loglevel', 'error',
+           '-ss', '%.3f' % max(0.0, float(start)), '-t', '%.3f' % float(dur),
+           '-i', path, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-']
+    r = subprocess.run(cmd, capture_output=True, timeout=180,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return np.frombuffer(r.stdout or b'', dtype='<i2').astype(np.float32) / 32768.0
+
+
 def encode_clip(path, a, e2):
     """导出 [a, e2] 片段为微信可直接发送的 H.264/AAC mp4，带进度"""
     outdir, out = clip_path_of(path, a, e2)
@@ -1858,6 +1947,151 @@ def encode_clip(path, a, e2):
     if rc != 0:
         rc, err = run(base[:16] + ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22'] + base[16:])
     if rc != 0 or not os.path.exists(out):
+        raise RuntimeError((err or '导出失败').strip()[:200])
+    with CLIP_LOCK:
+        clip.update(path=out, progress=1.0, running=False, error=None)
+    return out, outdir
+
+
+def clip_path_multi(path, a, e2, n):
+    outdir = os.path.join(os.path.dirname(path), 'rallies')
+    os.makedirs(outdir, exist_ok=True)
+    name = '%s_%05.1f-%05.1f_m%d.mp4' % (
+        os.path.splitext(os.path.basename(path))[0], a, e2, n)
+    return outdir, os.path.join(outdir, name)
+
+
+def encode_clip_multi(spec):
+    """多轨合并导出：几个机位的画面按布局并列、声音混在一起。
+
+    spec = {main, start, end(时间轴时间), tracks:[{path,offset,crop[w,h 归一化],muted,w,h,hasAudio}],
+            layout:{outW,outH,cells:[[x,y,w,h]...]}}
+    画面：每轨先按场地裁剪框 crop，再 contain 到自己的格子（黑边填充），最后 overlay 到黑底。
+    布局固定（回合起点那一刻的布局），中途不切换。
+    """
+    tracks = [t for t in (spec.get('tracks') or [])[:MAX_TRACKS]
+              if isinstance(t, dict) and t.get('path') and os.path.isfile(t['path'])]
+    if len(tracks) < 2:
+        raise RuntimeError('多轨导出至少需要两路视频')
+    try:
+        start = float(spec.get('start') or 0)
+        end = float(spec.get('end') or 0)
+    except (TypeError, ValueError):
+        raise RuntimeError('导出区间无效')
+    dur = max(0.3, end - start)
+    lay = spec.get('layout') or {}
+    out_w = int(lay.get('outW') or 1280) & ~1
+    out_h = int(lay.get('outH') or 720) & ~1
+    out_w = max(320, min(1920, out_w))
+    out_h = max(240, min(1080, out_h))
+    cells = lay.get('cells') or []
+    if len(cells) < len(tracks):
+        cols = len(tracks) if len(tracks) <= 3 else 2
+        rows = 1 if len(tracks) <= 3 else 2
+        cw, chh = out_w // cols, out_h // rows
+        cells = [[(i % cols) * cw, (i // cols) * chh, cw, chh] for i in range(len(tracks))]
+
+    main = spec.get('main') or tracks[0]['path']
+    outdir, out = clip_path_multi(main, start, end, len(tracks))
+    clip = clip_of(main)
+    with CLIP_LOCK:
+        clip.update(running=True, progress=0.0, path=None, error=None,
+                    name=os.path.basename(out), key=('multi', start, end), cached=False)
+
+    inputs = []
+    for t in tracks:
+        off = float(t.get('offset') or 0)
+        ls = start - off
+        seek = max(0.0, ls)
+        extra = max(0.0, -ls)          # 这一轨在回合开始时还没开始 → 前补黑屏
+        inputs += ['-ss', '%.3f' % seek, '-t', '%.3f' % (dur + extra), '-i', t['path']]
+
+    parts = []
+    for i, t in enumerate(tracks):
+        off = float(t.get('offset') or 0)
+        ls = start - off
+        cx, cy, cw, chh = cells[i]
+        cw = max(16, int(cw)) & ~1
+        chh = max(16, int(chh)) & ~1
+        chain = []
+        crop = t.get('crop')
+        W, H = int(t.get('w') or 0), int(t.get('h') or 0)
+        if isinstance(crop, (list, tuple)) and len(crop) == 4 and W > 2 and H > 2:
+            x = max(0, int(round(float(crop[0]) * W)) & ~1)
+            y = max(0, int(round(float(crop[1]) * H)) & ~1)
+            w2 = max(16, int(round(float(crop[2]) * W)) & ~1)
+            h2 = max(16, int(round(float(crop[3]) * H)) & ~1)
+            w2 = min(w2, (W - x) & ~1)
+            h2 = min(h2, (H - y) & ~1)
+            if w2 >= 16 and h2 >= 16:
+                chain.append('crop=%d:%d:%d:%d' % (w2, h2, x, y))
+        if ls < -0.01:
+            chain.append('tpad=start_duration=%.3f:start_mode=add:color=black' % (-ls))
+        chain.append('scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear'
+                     % (cw, chh))
+        chain.append('pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black' % (cw, chh))
+        chain.append('setsar=1')
+        parts.append('[%d:v]%s[v%d]' % (i, ','.join(chain), i))
+
+    parts.append('color=c=black:s=%dx%d:r=25:d=%.3f[bg]' % (out_w, out_h, dur))
+    prev = 'bg'
+    for i, t in enumerate(tracks):
+        cx, cy = int(cells[i][0]), int(cells[i][1])
+        parts.append('[%s][v%d]overlay=%d:%d:shortest=1[o%d]' % (prev, i, cx, cy, i))
+        prev = 'o%d' % i
+
+    alabels = []
+    for i, t in enumerate(tracks):
+        if t.get('muted'):
+            continue
+        if t.get('hasAudio') is False:
+            continue
+        off = float(t.get('offset') or 0)
+        ls = start - off
+        if ls < -0.01:
+            ms = int(round(-ls * 1000))
+            parts.append('[%d:a]adelay=%d|%d[ad%d]' % (i, ms, ms, i))
+            alabels.append('[ad%d]' % i)
+        else:
+            alabels.append('[%d:a]' % i)
+    if alabels:
+        parts.append('%samix=inputs=%d:duration=longest:normalize=0:dropout_transition=0,'
+                     'apad[aout]' % (''.join(alabels), len(alabels)))
+
+    def build(codec_args):
+        cmd = [FFMPEG, '-y', '-hide_banner', '-loglevel', 'error', '-nostats'] + inputs + [
+            '-filter_complex', ';'.join(parts), '-map', '[%s]' % prev]
+        if alabels:
+            cmd += ['-map', '[aout]']
+        cmd += ['-t', '%.3f' % dur] + codec_args + [
+            '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+            '-progress', 'pipe:1', out]
+        return cmd
+
+    def run(cmd):
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, bufsize=1, errors='ignore')
+        for line in p.stdout:
+            if line.startswith('out_time_us=') or line.startswith('out_time_ms='):
+                try:
+                    us = int(line.split('=')[1])
+                    with CLIP_LOCK:
+                        clip['progress'] = max(clip['progress'],
+                                               min(0.99, us / 1e6 / dur))
+                except Exception:
+                    pass
+        err = p.stderr.read() if p.stderr else ''
+        p.wait()
+        return p.returncode, err
+
+    rc, err = run(build(['-c:v', 'h264_qsv', '-global_quality', '24',
+                         '-c:a', 'aac', '-b:a', '160k']))
+    if rc != 0:
+        rc, err = run(build(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
+                             '-c:a', 'aac', '-b:a', '160k']))
+    if rc != 0 or not os.path.exists(out):
+        with CLIP_LOCK:
+            clip.update(running=False, error=(err or '导出失败').strip()[:200], path=None)
         raise RuntimeError((err or '导出失败').strip()[:200])
     with CLIP_LOCK:
         clip.update(path=out, progress=1.0, running=False, error=None)
@@ -1971,6 +2205,10 @@ class Handler(BaseHTTPRequestHandler):
                                'error': None, 'name': None, 'key': None, 'cached': False})
         if u.path == '/api/manual/export':
             return self.api_export_manual(q)
+        if u.path == '/api/thumb':
+            return self.api_thumb(q)
+        if u.path == '/api/track/pick':
+            return self.api_track_pick()
         if u.path == '/api/slowaudio/status':
             tok = (q.get('token') or [''])[0]
             path = TOKENS.get(tok)
@@ -2045,6 +2283,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_manual(b)
         if u.path == '/api/court/detect':
             return self.api_court_detect(b)
+        if u.path == '/api/align':
+            return self.api_align(b)
         if u.path == '/api/slowaudio/build':
             tok = b.get('token') or ''
             path = TOKENS.get(tok)
@@ -2115,13 +2355,15 @@ class Handler(BaseHTTPRequestHandler):
                              coverage=st.get('coverage') or [],
                              coverage_motion=st.get('coverage_motion') or [],
                              coverage_seg=st.get('coverage_seg') or [],
-                             court=st.get('court') or None)
+                             court=st.get('court') or None,
+                             tracks=[dict(_t, token=token_for(_t['path']))
+                                     for _t in normalize_tracks(st, path)])
         self._json(dict(cancelled=False, path=path, name=os.path.basename(path),
                         token=tok, video=info, playable=playable(info), state=state_out,
                         gaps=gi['gaps'], covered=gi['covered'],
                         proxyToken=proxy_token))
 
-    def ask_video(self):
+    def ask_video(self, title='选择羽毛球视频'):
         """用 Windows 原生文件对话框选视频（不依赖 tkinter，可置顶显示）。
         返回 (路径, 错误信息)；用户取消时两者都为空。"""
         # 对话框只可能出现在服务器这台机器的屏幕上，远程客户端点了会一直等
@@ -2135,12 +2377,12 @@ class Handler(BaseHTTPRequestHandler):
             "$f.TopMost=$true;$f.ShowInTaskbar=$false;"
             "$f.WindowState=[System.Windows.Forms.FormWindowState]::Minimized;"
             "$d=New-Object System.Windows.Forms.OpenFileDialog;"
-            "$d.Title='选择羽毛球视频';"
+            "$d.Title='%s';"
             "$d.Filter='视频|*.mp4;*.mov;*.mkv;*.avi;*.m4v;*.ts|所有文件|*.*';"
             "if($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK)"
             "{[Console]::Out.WriteLine($d.FileName)};"
             "$f.Dispose()"
-        )
+        ) % str(title).replace("'", "''")
         try:
             r = subprocess.run(['powershell', '-NoProfile', '-STA', '-Command', ps],
                                capture_output=True, text=True, timeout=900,
@@ -2335,6 +2577,10 @@ class Handler(BaseHTTPRequestHandler):
         # 老状态文件里没有 auto_final 时，这里按当前数据补算一次。
         final = ensure_auto_final(st, path)
         with STATE_LOCK:
+            tracks = normalize_tracks(st, path)
+            # 每条轨道都要带播放 token（前端要用 <video src="/video?token=...">）
+            for _t in tracks:
+                _t['token'] = token_for(_t['path'])
             out = dict(open=True, path=path, name=os.path.basename(path),
                        time=st.get('time', 0), viewStart=st.get('viewStart', 0),
                        viewSpan=st.get('viewSpan', 0), manual=st['manual'],
@@ -2356,6 +2602,7 @@ class Handler(BaseHTTPRequestHandler):
                        coverage_motion=st.get('coverage_motion') or [],
                        coverage_seg=st.get('coverage_seg') or [],
                        court=st.get('court') or None,
+                       tracks=tracks,
                        gaps=gi['gaps'], covered=gi['covered'])
         return self._json(out)
 
@@ -2385,6 +2632,11 @@ class Handler(BaseHTTPRequestHandler):
                 st['viewSpan'] = round(float(b['viewSpan']), 2)
             if 'court' in b:
                 st['court'] = normalize_court(b['court'])
+            if 'tracks' in b and isinstance(b['tracks'], list):
+                # 前端整体提交轨道表（offset / 勾选 / 静音 / 场地标定 / 时长）。
+                # 只在这里校验结构，具体规范化交给 normalize_tracks。
+                st['tracks'] = b['tracks'][:MAX_TRACKS]
+                normalize_tracks(st, path)
             if 'manual' in b:
                 st['manual'] = b['manual']
             if 'hits' in b:
@@ -2769,11 +3021,45 @@ class Handler(BaseHTTPRequestHandler):
         path = self._b_path(b)
         if not path:
             return self._json({'error': 'no video'}, 400)
+        multi = isinstance(b.get('tracks'), list) and len(b['tracks']) > 1
         a = float(b.get('start', 0))
         e2 = float(b.get('end', 0))
         a = max(0.0, a - LEAD_IN)      # 导出往前多带一秒（不改回合数据）
         if e2 - a < 0.3:
             return self._json({'error': '区间太短'}, 400)
+        if multi:
+            spec = dict(b)
+            spec['main'] = path
+            spec['start'] = a
+            spec['end'] = e2
+            n = len(b['tracks'])
+            try:
+                outdir, out = clip_path_multi(path, a, e2, n)
+            except Exception as e:
+                return self._json({'ok': False, 'error': '导出目录不可写：%s' % str(e)[:160]}, 500)
+            clip = clip_of(path)
+            srcs = [t.get('path') for t in b['tracks'] if t.get('path')]
+            newest = max([os.path.getmtime(p) for p in srcs if os.path.isfile(p)] or [0])
+            if os.path.isfile(out) and os.path.getmtime(out) >= newest \
+                    and os.path.getsize(out) > 20000:
+                with CLIP_LOCK:
+                    clip.update(running=False, progress=1.0, path=out, error=None,
+                                name=os.path.basename(out), key=None, cached=True)
+                return self._json({'ok': True, 'cached': True, 'path': out,
+                                   'name': clip['name']})
+            if clip['running']:
+                return self._json({'error': '已有片段在导出，请稍候'}, 409)
+
+            def work_multi():
+                try:
+                    encode_clip_multi(spec)
+                except Exception as e:
+                    with CLIP_LOCK:
+                        clip.update(running=False, error=str(e)[:200], path=None)
+
+            threading.Thread(target=work_multi, daemon=True).start()
+            return self._json({'ok': True, 'cached': False,
+                               'name': os.path.basename(out)})
         try:
             outdir, out = clip_path_of(path, a, e2)
         except Exception as e:
@@ -2830,6 +3116,118 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
         return self._json({'ok': True})
+
+    # ---- 多视频轨道 ----
+    def api_track_pick(self):
+        """「+」按钮：在服务器这台机器上弹文件框，返回路径 + 时长/分辨率。"""
+        path, err = self.ask_video('选择第二个机位视频')
+        if not path or not os.path.isfile(path):
+            return self._json({'cancelled': True, 'error': err})
+        path = os.path.abspath(path)
+        try:
+            info = probe(path)
+        except Exception as e:
+            return self._json({'cancelled': False, 'error': '读不了这个视频：%s' % str(e)[:160]})
+        return self._json(dict(cancelled=False, path=path, name=os.path.basename(path),
+                               token=token_for(path), video=info))
+
+    def api_thumb(self, q):
+        """时间轴缩略图：取某时刻一帧，缩到宽 w，落盘缓存后直接回 JPEG。"""
+        path = self._q_path(q)
+        if not path or not os.path.isfile(path):
+            return self._json({'error': 'no video'}, 404)
+        try:
+            t = max(0.0, float((q.get('t') or ['0'])[0]))
+            w = int(float((q.get('w') or ['160'])[0]))
+        except (TypeError, ValueError):
+            t, w = 0.0, 160
+        w = max(64, min(480, w))
+        k = hashlib.sha1(('%s|%.2f|%d' % (key_of(path), t, w)).encode()).hexdigest()[:20]
+        out = os.path.join(CACHE_DIR, 'thumb_%s.jpg' % k)
+        if not (os.path.isfile(out) and os.path.getsize(out) > 300):
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            tmp = out + '.%d.part.jpg' % threading.get_ident()
+            cmd = [FFMPEG, '-y', '-hide_banner', '-loglevel', 'error',
+                   '-ss', '%.2f' % t, '-i', path, '-frames:v', '1',
+                   '-vf', 'scale=%d:-2:flags=fast_bilinear' % w, '-q:v', '7', tmp]
+            try:
+                subprocess.run(cmd, timeout=120, capture_output=True,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                if os.path.isfile(tmp) and os.path.getsize(tmp) > 300:
+                    os.replace(tmp, out)
+                elif os.path.isfile(tmp):
+                    os.remove(tmp)
+            except Exception as e:
+                return self._json({'error': '抽帧失败：%s' % str(e)[:120]}, 500)
+        if not os.path.isfile(out):
+            return self._json({'error': '抽帧失败'}, 500)
+        try:
+            with open(out, 'rb') as f:
+                data = f.read()
+        except Exception:
+            return self._json({'error': '读图失败'}, 500)
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/jpeg')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except Exception:
+            pass
+
+    def api_align(self, b):
+        """把第 b 条轨道的开头 dur 秒声音，在第一视频的 ±win 范围内找最相似的位置。
+
+        返回 lag（秒）：新 offset = 旧 offset + lag。
+        """
+        a = os.path.abspath(b.get('a') or '')
+        bb = os.path.abspath(b.get('b') or '')
+        if not (os.path.isfile(a) and os.path.isfile(bb)):
+            return self._json({'ok': False, 'error': '视频路径无效'}, 400)
+        try:
+            t = float(b.get('t') or 0)       # 第一视频里「B 起点」当前大致对应的时刻
+            win = max(0.5, min(10.0, float(b.get('win') or 5)))
+            dur = max(2.0, min(20.0, float(b.get('dur') or 10)))
+        except (TypeError, ValueError):
+            return self._json({'ok': False, 'error': '参数无效'}, 400)
+        try:
+            import numpy as np
+        except Exception:
+            return self._json({'ok': False, 'error': '缺少 numpy，无法对齐'}, 500)
+        t0 = max(0.0, t - win)
+        try:
+            x = _pcm16(a, t0, dur + 2 * win)
+            y = _pcm16(bb, 0.0, dur)
+        except Exception as e:
+            return self._json({'ok': False, 'error': '取音频失败：%s' % str(e)[:160]}, 500)
+        if len(x) < 16000 * 2 or len(y) < 16000 * 2:
+            return self._json({'ok': False, 'error': '这两条视频的音频太短，无法对齐'}, 500)
+        x = x - float(x.mean())
+        y = y - float(y.mean())
+        n = len(x) + len(y)
+        fx = np.fft.rfft(x, n)
+        fy = np.fft.rfft(y, n)
+        cc = np.fft.irfft(fx * np.conj(fy), n)[:len(x)]
+        # 滑窗能量（cumsum，避免 O(n·m) 的卷积）
+        cs = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
+        m = len(x) - len(y) + 1
+        e = np.sqrt(np.maximum(cs[len(y):len(y) + m] - cs[:m], 0.0))
+        e[e < 1e-6] = 1e-6
+        ny = float(np.sqrt(np.sum(y.astype(np.float64) ** 2))) or 1.0
+        score = cc[:m] / (e * ny)
+        k = int(np.argmax(score))
+        frac = 0.0
+        if 0 < k < m - 1:
+            y0, y1, y2 = float(score[k - 1]), float(score[k]), float(score[k + 1])
+            den = y0 - 2 * y1 + y2
+            if abs(den) > 1e-12:
+                frac = 0.5 * (y0 - y2) / den
+        lag = (k + frac) / 16000.0 + t0 - t
+        peak = float(score[k])
+        return self._json(dict(ok=True, lag=round(lag, 4), peak=round(peak, 4),
+                               win=win, dur=dur,
+                               confidence=('高' if peak >= 0.55 else
+                                           '中' if peak >= 0.3 else '低')))
 
     # ---- 文件响应（支持 Range） ----
     def serve_file(self, path, stream=False):
@@ -3006,15 +3404,33 @@ def already_running(port):
 
 
 def main():
-    global STATE
+    global STATE, STATE_FILE
+    argv = sys.argv[1:]
+    force_port = None
+    for i, a in enumerate(argv):
+        if a == '--port' and i + 1 < len(argv):
+            try:
+                force_port = int(argv[i + 1])
+            except ValueError:
+                pass
+        elif a.startswith('--port='):
+            try:
+                force_port = int(a.split('=', 1)[1])
+            except ValueError:
+                pass
+        if a == '--state' and i + 1 < len(argv):
+            STATE_FILE = os.path.abspath(argv[i + 1])
+        elif a.startswith('--state='):
+            STATE_FILE = os.path.abspath(a.split('=', 1)[1])
     STATE = load_state()
     no_fw = '--no-fw' in sys.argv
-    if already_running(PORT_DEFAULT):
+    # 只在跑默认端口时才「检测到已运行就打开浏览器」；支线/测试端口必须独立启动
+    if force_port is None and already_running(PORT_DEFAULT):
         url = 'http://%s:%d/' % (LOOPBACK, PORT_DEFAULT)
         print('服务已在运行，直接打开：%s' % url)
         webbrowser.open(url)
         return
-    port = free_port()
+    port = force_port or free_port()
 
     # ---- 防火墙：只在规则不存在时加一次，之后启动零打扰 ----
     if not no_fw:
