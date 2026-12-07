@@ -1,6 +1,15 @@
+# 【已停用】任务书 §31：第一步(YLP640)的输出不许消费。
+# 本脚本会在图上画第一步框、并在正文报第一步的尺寸，属于被禁的用法。
+# 想看「只含精修模型输出」的版本，用 _t_show_320_native.py。
+# 若确需重跑本脚本做对比，必须：① 用户明确同意；② 命令行加 --i-have-consent。
+#
 # 只读：把 11.767s / 11.800s 那一帧真正喂给 YLP320 的输入图截出来，
 # 在图上画出「第一步 YLP640 给的框（裁图依据）」和「YLP320 返回的框 + 骨架」。
 # 裁图/letterbox 逐行照 pose_exp.py 的 crop_of() + letterbox()，不跑模型（框来自 pose_exp_results.json）。
+import sys as _sys
+if '--i-have-consent' not in _sys.argv:
+    raise SystemExit('已停用：本脚本消费第一步(YLP640)结果，需用户同意后加 --i-have-consent 才能跑。'
+                     ' 替代品：_t_show_320_native.py（只用精修模型输出）。')
 import json
 import cv2
 import numpy as np

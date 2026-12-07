@@ -75,19 +75,27 @@ const shotClip = async (name) => {
   await hover(rect.l + rect.w * 0.41, rect.t + rect.h * 0.72); await sleep(400);
   console.log('2× →', JSON.stringify(await ev(`[MAG.zoom, magCv.style.display]`)));
   await shotClip('sig/mag_2x_clip.png');
-  // 位置：默认光标左上角（左侧/上侧留 18 px）
-  const pos1 = await ev(`(()=>{const s=$('stage').getBoundingClientRect(), r=magCv.getBoundingClientRect();
-    return {mx:+(MAG.pt[0]-s.left).toFixed(1), my:+(MAG.pt[1]-s.top).toFixed(1),
-            lx:+(r.left-s.left).toFixed(1), ly:+(r.top-s.top).toFixed(1), w:magCv.clientWidth};})()`);
-  console.log('中途悬停位置 →', JSON.stringify(pos1),
-    '左上角?', Math.abs(pos1.lx - (pos1.mx - 240 - 18)) < 1.5 && Math.abs(pos1.ly - (pos1.my - 240 - 18)) < 1.5);
-  // 靠近画面左上角：应翻到光标右下
-  await hover(rect.l + 12, rect.t + 12); await sleep(400);
-  const pos2 = await ev(`(()=>{const s=$('stage').getBoundingClientRect(), r=magCv.getBoundingClientRect();
-    return {mx:+(MAG.pt[0]-s.left).toFixed(1), my:+(MAG.pt[1]-s.top).toFixed(1),
-            lx:+(r.left-s.left).toFixed(1), ly:+(r.top-s.top).toFixed(1)};})()`);
-  console.log('贴左上角 →', JSON.stringify(pos2),
-    '翻到右下?', Math.abs(pos2.lx - (pos2.mx + 18)) < 1.5 && Math.abs(pos2.ly - (pos2.my + 18)) < 1.5);
+  // 位置规则：默认光标左上角；超出画面区就贴边；贴边仍压到指针才翻右下
+  const probe = async (label, cx, cy) => {
+    await hover(cx, cy); await sleep(350);
+    const p = await ev(`(()=>{const s=$('stage').getBoundingClientRect(), r=magCv.getBoundingClientRect();
+      const S=240, mx=MAG.pt[0]-s.left, my=MAG.pt[1]-s.top;
+      const lx=r.left-s.left, ly=r.top-s.top;
+      const overlap = mx>lx-2 && mx<lx+S+2 && my>ly-2 && my<ly+S+2;
+      const atEdge = lx<=0.5 || ly<=0.5 || lx+S>=s.width-0.5 || ly+S>=s.height-0.5 ||
+                     Math.abs(lx-(mx-S-18))<1.5 || Math.abs(ly-(my-S-18))<1.5;
+      return {mx:+mx.toFixed(1), my:+my.toFixed(1), lx:+lx.toFixed(1), ly:+ly.toFixed(1),
+              sw:+s.width.toFixed(0), sh:+s.height.toFixed(0), overlap, atEdge,
+              exactUL: Math.abs(lx-(mx-S-18))<1.5 && Math.abs(ly-(my-S-18))<1.5,
+              exactBR: Math.abs(lx-(mx+18))<1.5 && Math.abs(ly-(my+18))<1.5};})()`);
+    console.log(label, JSON.stringify(p), p.overlap ? '❌压到指针' : '✅不压指针');
+    return p;
+  };
+  await probe('画面中部 →', rect.l + rect.w * 0.41, rect.t + rect.h * 0.72);   // 期望：左上角
+  await probe('贴左边缘(纵向够高) →', rect.l + 12, rect.t + rect.h * 0.9);      // 期望：lx=0 贴边、不翻
+  await probe('贴左边缘(纵向居中) →', rect.l + 12, rect.t + rect.h * 0.35);    // 贴边会压到指针 → 翻右下
+  await probe('贴上边缘 →', rect.l + rect.w * 0.5, rect.t + 8);                 // 贴边会压到指针 → 翻右下
+  await shot('sig/mag_edge.png');
 
   // 球场标定的放大镜也要在左上角
   await ev(`$('roiChk').checked=true; const c=$('courtShowChk'); if(c) c.checked=true; roiLayout();

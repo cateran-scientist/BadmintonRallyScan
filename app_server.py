@@ -312,8 +312,9 @@ SAVE_LOCK = threading.Lock()
 STATE = {}
 # 球场标定：每条线两端 + 类别。前端可拖动端点/线身，右键改类别。
 # 类别：left/right=左右边线，near/far=近端/远端底线，net=球网地面投影，
-#       service_near/service_far=发球线，unknown=未分类，ignore=忽略。
-COURT_TYPES = ('left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r')
+#       center_line=中线（纵向，连接近端/远端底线中点，仅参考），service_far=远端发球底线（仅参考）。
+COURT_TYPES = ('left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r',
+               'center_line', 'service_far')
 COURT_DEFAULT = {
     'lines': [
         {'p1': [0.108, 0.675], 'p2': [0.905, 0.765], 'type': 'net'},
@@ -370,7 +371,8 @@ def normalize_court(c):
     for d in COURT_DEFAULT['lines']:
         if d['type'] not in uniq:
             uniq[d['type']] = {'p1': list(d['p1']), 'p2': list(d['p2']), 'type': d['type']}
-    order = ('net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far')
+    order = ('net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far',
+             'center_line', 'service_far')
     lines = [uniq[t] for t in order if t in uniq]
     out = {'lines': lines}
     if isinstance(c, dict):
@@ -898,6 +900,18 @@ def merge_signal_track(path, hits, motion, ranges, motion_ranges=None):
 def vhit_file(path):
     key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
     return os.path.join(SIGNAL_DIR, 'vhit_%s.json' % key)
+
+
+# ---------------- 「姿态实验」追踪号 / 轨迹落盘（调试用） ----------------
+# 前端 trackRows() 算出的带追踪号结果只活在浏览器内存里，刷新就没了。
+# 这里把它原样写到 sig/pose_tracks_<变体>.json，离线排查时读的就是页面真正算出的那一份，
+# 不必再用脚本复刻追踪器（复刻一旦和页面不同步，追踪号就对不上）。
+def pose_tracks_file(variant):
+    # 只认「字母数字下划线」的名字，其它一律拒绝（不静默改名放行，避免写出莫名其妙的文件）
+    v = str(variant or '')
+    if not re.fullmatch(r'[A-Za-z0-9_]{1,40}', v):
+        return None
+    return os.path.join(SIGNAL_DIR, 'pose_tracks_%s.json' % v)
 
 
 # ---------------- 「场地活动」轨道（俯视光流） ----------------
@@ -2009,6 +2023,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         b = self._body()
+        if u.path == '/api/pose_tracks/dump':
+            return self.api_pose_tracks_dump(b)
         if u.path == '/api/open':
             return self.api_open(b)
         if u.path == '/api/state':
@@ -2242,6 +2258,52 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(j)
         except Exception as e:
             return self._json({'ok': False, 'error': str(e)})
+
+    def api_pose_tracks_dump(self, b):
+        """把前端算出的「追踪号 + 轨迹」原样落盘（调试用）。
+
+        body: {variant, fps, rows:[{t, dets:[{id, ix, iy, viol, bbox, kpts, score}]}],
+               foot:[[t, maxStep, nViol]]}
+        只写 sig/pose_tracks_<变体>.json，不碰 app_state / 人标。
+        """
+        variant = (b or {}).get('variant') or ''
+        f = pose_tracks_file(variant)
+        if not f:
+            return self._json({'ok': False, 'error': '变体名不合法'})
+        rows = (b or {}).get('rows') or []
+        if not isinstance(rows, list) or not rows:
+            return self._json({'ok': False, 'error': '没有轨迹数据'})
+        foot = (b or {}).get('foot') or []
+        ids = set()
+        n_det = 0
+        for row in rows:
+            for e in (row.get('dets') or []):
+                n_det += 1
+                try:
+                    ids.add(int(e.get('id')))
+                except (TypeError, ValueError):
+                    pass
+        j = {'schema': 1, 'variant': variant, 'path': self._b_path(b),
+             'fps': (b or {}).get('fps'),
+             'n_frames': len(rows), 'n_det': n_det, 'n_ids': len(ids),
+             'rows': rows, 'foot': foot,
+             'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
+        try:
+            os.makedirs(SIGNAL_DIR, exist_ok=True)
+            # ★ 临时文件名必须唯一：固定用 f + '.tmp' 时，两个并发 dump
+            #   （两个变体同时算完 / 另一会话的隔离服务指向同一个 SIGNAL_DIR）
+            #   会各自 open 同一个 tmp 交替写，内容交错 → 落盘 JSON 解析失败。
+            #   2026-12-07 实测两个变体的落盘文件都坏了（出现 `0.` 这种半截数字、
+            #   关键点数组元素个数不对），就是这个原因。
+            tmp = '%s.%d.%s.tmp' % (f, os.getpid(),
+                                    time.strftime('%H%M%S') + str(id(j) % 100000))
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(j, fh, ensure_ascii=False)
+            os.replace(tmp, f)
+        except Exception as e:
+            return self._json({'ok': False, 'error': '写入失败：%s' % e})
+        return self._json({'ok': True, 'file': f, 'n_frames': len(rows),
+                           'n_det': n_det, 'n_ids': len(ids)})
 
     def api_spec(self, q=None):
         """时间轴「频谱图」轨道：整段频谱大图 + 尺寸元信息。"""

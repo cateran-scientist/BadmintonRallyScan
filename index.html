@@ -316,6 +316,7 @@
           </button>
           <div class="vb-pop speedpop">
             <button type="button" data-rate="1fps" title="每秒只推进一帧（无声），用于逐帧核对击球点">1fps</button>
+            <button type="button" data-rate="0.1" title="0.1×：10 倍慢放（左右键一步 0.5 秒），声音用视频原声会降调">0.1×</button>
             <button type="button" data-rate="0.25">0.25×</button>
             <button type="button" data-rate="0.5">0.5×</button>
             <button type="button" data-rate="0.75">0.75×</button>
@@ -327,7 +328,7 @@
           </div>
         </div>
         <label class="vb-check" title="在画面上叠加远区/近区（与回合算法使用的掩膜一致）"><input type="checkbox" id="roiChk" checked> 区域</label>
-        <label class="vb-check" title="0.25× 慢放时保持音高（首次需在后台生成慢放音轨）">
+        <label class="vb-check" title="0.25× 慢放时保持音高（首次需在后台生成慢放音轨）；0.1× 用视频原声，会降调">
           <input type="checkbox" id="pitchChk" checked> 保音高</label>
         <label class="vb-check" title="保音高慢放的音色（rubberband 参数），可边听边切换对比">
           音色
@@ -349,26 +350,17 @@
     </div>
     <div id="tlbox">
       <div id="tlhead">
-        <span title="人标事件图例"><i class="sw" style="background:linear-gradient(90deg,#66bb6a,#ef5350,#9aa4b2)"></i>人标</span>
-        <span class="lg-evt" title="无声发球（空心正三角）" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>无声发球</span>
-        <span class="lg-evt" title="有声发球（实心正三角）" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>有声发球</span>
-        <span class="lg-evt" title="无声击球（空心正三角）" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>无声击球</span>
-        <span class="lg-evt" title="有声击球（实心正三角）" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>有声击球</span>
-        <span class="lg-evt" title="邻场击球（实心正三角）" style="color:#9aa4b2"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>邻场击球</span>
+        <span class="lg-evt" title="发球画（空心正三角）：人标的「无声发球」和机标的「发球画」都用这个符号" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>发球画</span>
+        <span class="lg-evt" title="发球声（实心正三角）：人标的有声发球与机标的击球声同形" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>发球声</span>
+        <span class="lg-evt" title="击球画（空心正三角）：人标的「无声击球」用空心红三角" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>击球画</span>
+        <span class="lg-evt" title="击球声（实心正三角）：人标的有声击球与机标的击球声同形" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>击球声</span>
+        <span class="lg-evt" title="邻场击球声（实心正三角）：邻场的击球声，不算本场回合" style="color:#9aa4b2"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>邻场击球声</span>
         <span class="lg-evt" title="死球（空心倒三角）" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M.7 1.4h7.6L4.5 9.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>死球</span>
         <span class="lg-evt" title="练球开始（空心正三角）" style="color:#8794a3"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>练球开始</span>
         <span class="lg-evt" title="练球结束（空心倒三角）" style="color:#8794a3"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M.7 1.4h7.6L4.5 9.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>练球结束</span>
-        <span title="人标轨道：练球区间灰色背景，回合区间红色背景（短回合深红、长回合浅红）"><i class="sw" style="background:linear-gradient(90deg,#969eaa,#74141c,#ff6868)"></i>人标区间</span>
-        <span title="机标事件图例"><i class="sw" style="background:linear-gradient(90deg,#66bb6a,#ef5350)"></i>机标</span>
-        <span class="lg-evt" title="发球画（空心正三角）" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>发球画</span>
-        <span class="lg-evt" title="死球画（空心倒三角）" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M.7 1.4h7.6L4.5 9.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>死球画</span>
-        <span class="lg-evt" title="击球声（实心正三角）" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>击球声</span>
-        <span title="机标轨道：回合区间红色背景（短回合深红、长回合浅红）"><i class="sw" style="background:linear-gradient(90deg,#74141c,#ff6868)"></i>机标区间</span>
-        <!-- 球落 / 球鞋 / 脚步三条轨道已按用户要求移除（代码保留，不再计算） -->
-        <span><i class="sw" style="background:#6f7f9f"></i>声音频谱</span>
-        <span title="俯视 48×96 二值变化区域面积（按位置加权、平方归一）"><i class="sw" style="background:#3b82f6"></i>地面活动（帧差）</span>
+        <span title="长回合（≥5 秒）：回合区间背景是浅红；人标、机标同一套阈值"><i class="sw" style="background-image:linear-gradient(rgba(255,104,104,.26),rgba(255,104,104,.26));background-color:#2a313a"></i>长回合</span>
+        <span title="短回合（&lt;5 秒）：回合区间背景是深红；人标、机标同一套阈值"><i class="sw" style="background-image:linear-gradient(rgba(116,20,28,.55),rgba(116,20,28,.55));background-color:#2a313a"></i>短回合</span>
         <span id="lgProg" style="display:none"><i class="sw" style="background:#f5c518"></i>检测进度</span>
-        <span style="color:#8b97a6;white-space:nowrap">空心正三角=发球画　空心倒三角=死球画　实心正三角=击球声</span>
       </div>
       <canvas id="cv"></canvas>
     </div>
@@ -392,6 +384,7 @@
         <div class="row">
           <label class="chk"><input type="checkbox" id="courtShowChk"> 显示球场</label>
           <button id="courtEditBtn" title="开启后可在画面上拖动线端点/线身，右键线可指定类别">编辑</button>
+          <button id="courtAddBtn" title="新增一条参考线（如发球底线），拖动到目标位置后右键指定类别">+ 线</button>
         </div>
         <div class="hint" id="courtInfo"></div>
       </div>
@@ -415,10 +408,8 @@
 
       <div class="grp">
         <div class="name">debug</div>
-        <div class="row" style="flex-wrap:wrap;gap:4px 8px">
-          <label class="chk" title="第二步实验：每个框都用 YLP320 重算"><input type="checkbox" id="dbgPose0"> +YLP320</label>
-          <label class="chk" title="第二步实验：每个框都用 YLP256 重算"><input type="checkbox" id="dbgPose1"> +YLP256</label>
-        </div>
+        <!-- 第二步姿态实验 / 地面活动（帧差）的开关已经挪到时间轴对应轨道名左侧的方框，
+             不再放 debug 面板里（见 laneChk / toggleDbg）。 -->
         <!-- 放大镜：鼠标在播放画面上悬停时，在光标旁边显示局部放大图（同球场标定的放大镜，
              人形框/骨架、球场线这些叠加层一起放大）。倍率按「屏幕上看到的画面」算。 -->
         <div class="row" style="align-items:center">
@@ -437,8 +428,7 @@
           </select>
         </div>
         <div class="row">
-          <label class="chk" title="俯视 48×96 二值变化区域（低于噪声阈值=不动；深蓝色不透明）"><input type="checkbox" id="dbgDiffChk"> 地面活动（帧差）</label>
-          <span class="hint" id="diffInfo"></span>
+          <span class="hint" id="diffInfo" title="俯视 48×96 二值变化区域面积（按位置加权、平方归一）"></span>
         </div>
       </div>
     </div>
@@ -1037,12 +1027,28 @@ function smoothDisable(){
   slowCv.style.display = 'none';
   video.style.opacity = '1';
 }
-/* 速度档位：与弹出菜单一致，+/- 在这个序列里前后跳一档 */
-const RATES = [0.25, 0.5, 0.75, 1, 1.5, 2, 4, 8];
+/* 速度档位：与弹出菜单一致，+/- 在这个序列里前后跳一档
+   （0.1× 是最慢一档，再往慢按 - 就进 1fps 逐帧） */
+const RATES = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 4, 8];
+/* 交叉淡化补帧只对 0.25~0.75× 有意义：一帧只停 40~130 ms，浏览器会把同一源帧重复显示，
+   淡化能把跳动糊平。0.1× 一帧要停 1/3 秒，淡化只会把相邻两帧糊成重影（击球点更难看清），
+   所以 0.1× 不启用。 */
+function smoothWanted(rate){ return rate < 1 && rate >= 0.2; }
 function setRate(rate){
+  /* 改速前先记住「画面是不是在往前走」：
+     1fps 逐帧时 video 元素本身是暂停的（靠 1 秒定时器推帧），用户看到的却是在放。
+     改速必须先退出逐帧，退出后 video 仍是暂停状态——不接回去就会出现
+     「速度标签变了、画面却不动」（从 1fps 按 + 回 0.25× 就是这样）。 */
+  const wasPlaying = D.fpsMode ? !!D.fpsPlay : !video.paused;
   fpsModeExit();                       // 选任何倍速都退出「1fps 逐帧」
   D.rate = rate;
   video.playbackRate = rate;
+  // 有的浏览器把 playbackRate 钳在最慢 0.25×（Firefox），回读一次别让标签骗人
+  const applied = video.playbackRate;
+  if (applied > 0 && Math.abs(applied - rate) > 0.005){
+    toast('这个浏览器最慢只能到 ' + applied + '×', 3000);
+    rate = applied; D.rate = applied;
+  }
   try{ localStorage.setItem('tl.rate', String(rate)); }catch(_){}
   // 只有勾选「保音高」才做音高保持：≥0.5× 用浏览器自带（可用），
   // 0.25× 用服务端生成的 rubberband 慢放音轨（浏览器自带在 4× 拉伸下会吞样本）。
@@ -1052,25 +1058,32 @@ function setRate(rate){
   $('speedLabel').textContent = String(rate) + '×';
   document.querySelectorAll('.vb-pop.speedpop button')
     .forEach(b => b.classList.toggle('on', Math.abs(+b.dataset.rate - rate) < 1e-3));
-  // 慢于 1× 时浏览器会重复显示同一源帧，统一开交叉淡化补帧
-  if (rate < 1) smoothEnable(); else smoothDisable();
+  if (smoothWanted(rate)) smoothEnable(); else smoothDisable();
   // 0.25×：勾选保音高时后台生成/使用慢放音轨；未勾选就用视频自带声音（连贯但降调）
   if (rate === SLOW_RATE && pp && slowAudioSupported()) ensureSlowAudio();
   else stopSlowAudio();
+  // 原来在放（含 1fps 逐帧推进）→ 改速后接着放；原本就暂停的不自动开播
+  if (wasPlaying && video.paused) video.play().catch(() => {});
 }
 
 /* ---------- 1fps 逐帧播放 ----------
    浏览器把 playbackRate 钳在 [0.0625, 16]（Chrome）/ [0.25, 5]（Firefox），
    30 fps 视频的「1 帧/秒」= 0.033× 根本到不了（会被钳到约 2 帧/秒）。
    所以 1fps 不是一个倍速档：视频保持暂停，用 1 秒的定时器按帧号推进
-   currentTime，每秒只显示一帧、没有声音。 */
+   currentTime，每秒只显示一帧、没有声音。
+
+   ★ 目标时间不能正好压在帧边界上（k/fps）：浏览器会把这种「刚好落在
+   某帧起点」的定位解析成上一帧，这一次 seek 就等于没换画面。实测 30 fps
+   每秒推一帧时约每 3 次有 1 次画面不动，看着就是「2 秒才变一次」。
+   把目标放进下一帧内部 FPS_SEEK_OFFSET 个帧周期处，帧号就没有歧义。 */
 const FPS_MODE_PERIOD = 1000;          // 每秒推进一帧
+const FPS_SEEK_OFFSET = 0.25;          // 定位落在下一帧内 1/4 处（30fps 约 8 ms）
 let fpsTimer = null;
 function fpsModeTick(){
   const fps = Math.max(1, D.fps || 30);
   const dur = D.duration || video.duration || 0;
   const f = Math.round((video.currentTime || 0) * fps);
-  const next = (f + 1) / fps;
+  const next = (f + 1 + FPS_SEEK_OFFSET) / fps;
   if (!(next < dur - 1e-3)){ fpsModeStopTimer(); return; }   // 到片尾就停
   video.currentTime = next;
 }
@@ -1268,7 +1281,7 @@ video.addEventListener('seeked', () => {
   if (!video.paused){ slowStartLoop(); slowScheduleFrame(); }
 });
 video.addEventListener('loadeddata', () => {
-  if (D.rate < 1 && !D.fpsMode) smoothEnable();
+  if (!D.fpsMode && smoothWanted(D.rate)) smoothEnable();
 });
 window.addEventListener('resize', () => { if (slow.on) slowLayout(); });
 
@@ -1373,13 +1386,16 @@ const loupeCv = $('loupeCv'), loupeCtx = loupeCv.getContext('2d');
 const magCv = $('magCv'), magCtx = magCv.getContext('2d');
 /* debug 放大镜状态：on=勾选、zoom=倍率、pt=上一次悬停位置（client 坐标）、inFrame=是否在画面里 */
 const MAG = {on: false, zoom: 4, pt: null};
-const COURT_TYPES = ['left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r'];
+const COURT_TYPES = ['left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r',
+  'center_line', 'service_far'];
 const COURT_TYPE_NAMES = {left: '左边线', right: '右边线', near: '近端底线', far: '远端底线',
-  net: '球网投影', net_band: '网带', post_l: '左立柱', post_r: '右立柱'};
+  net: '球网投影', net_band: '网带', post_l: '左立柱', post_r: '右立柱',
+  center_line: '中线', service_far: '远端发球底线'};
 const COURT_COLORS = {left: 'rgba(255,70,70,.96)', right: 'rgba(255,70,70,.96)',
   near: 'rgba(255,70,70,.96)', far: 'rgba(255,70,70,.96)',
   net: 'rgba(255,70,70,.96)', net_band: 'rgba(255,70,70,.96)',
-  post_l: 'rgba(255,70,70,.96)', post_r: 'rgba(255,70,70,.96)'};
+  post_l: 'rgba(255,70,70,.96)', post_r: 'rgba(255,70,70,.96)',
+  center_line: 'rgba(255,200,60,.96)', service_far: 'rgba(255,200,60,.96)'};
 const COURT_DEFAULT = {lines: [
   {p1: [0.108, 0.675], p2: [0.905, 0.765], type: 'net'},
   {p1: [0.108, 0.495], p2: [0.905, 0.585], type: 'net_band'},
@@ -1448,14 +1464,27 @@ function normCourt(c){
     if (!best[ln.type]) best[ln.type] = {p1: [...ln.p1], p2: [...ln.p2], len: 0};
   }
   const lines = [];
-  for (const t of ['net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far'])
+  for (const t of ['net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far',
+                   'center_line', 'service_far'])
     if (best[t]) lines.push({p1: best[t].p1, p2: best[t].p2, type: t});
   const npx = c && isFinite(Number(c.net_px)) && Number(c.net_px) > 0 ? Number(c.net_px) : null;
   return {lines, netPx: npx};
 }
+/* ★ 标定一变，所有依赖地面单应的缓存全部作废（2026-12-07 修）。
+   原来只有 setCourt 清 D.vtracks，且**漏清 D.vfix**；而「自动检测线」「手动改线类别」
+   「加线/删线」这几处根本不清 ⇒ 标定改了，叠加层还在用旧单应算出来的地面坐标，
+   投回图像就与画面错位（用户截图里那些飘在空地上的黄菱形/粉圆就是这个）。
+   注意：清缓存后 trackRows 要重算一次（约 1~2 s），只在下一次绘制时触发。 */
+function invalidateGroundCache(){
+  D.vtracks = null;
+  D.vfix = null;
+  if (D.pexp){
+    /* 追踪与脚点修正都从 D.pexp 重算即可，不需要重新拉姿态数据 */
+  }
+}
 function setCourt(c){
   courtData = normCourt(c);
-  D.vtracks = null;
+  invalidateGroundCache();
   courtSel = -1; courtSelEnd = null;
   courtInfoText();
   roiLayout();
@@ -1657,6 +1686,7 @@ function drawDbgOverlay(){
   dbgCtx.clearRect(0, 0, w, h);
   if (DBG.diff) drawDiffHeat(w, h);
   drawPoseExp(w, h);
+  drawFootFixOverlay(w, h);
   drawDbgLegend(w, h);
 }
 /* COCO 17 关键点连线（0 鼻 1/2 眼 3/4 耳 5/6 肩 7/8 肘 9/10 腕 11/12 髋 13/14 膝 15/16 踝） */
@@ -1856,12 +1886,45 @@ function boxContRatio(a, b){
   return ar > 1e-9 ? (w * h) / ar : 0;
 }
 /* 通用脚点追踪：rows = [[t, [检测...]], ...]，measureOf(检测) 返回
-   {f:[球场米制x,y], w, h, ix:图像归一化脚点x, iy:图像归一化脚点y, box:图像归一化框}。 */
-function trackRows(rows, measureOf){
+   {f:[球场米制x,y], w, h, ix:图像归一化脚点x, iy:图像归一化脚点y, box:图像归一化框}。
+
+   ★ 物理极限重连（2026-12-07）：脚点跳变（摆动腿抬高被读成纵深位移）会撞 MAX_STEP 硬门，
+   轨迹被切成两段、换追踪号。一个新出现的检测若同时满足三道门限，就接回原来的追踪号：
+     门限 1（跳变）：与「上一帧消失的轨迹」的地面距离 > MAX_STEP×gap
+                     ⇒ 位置关联确实判不开（不是普通移动）。
+     门限 1b（跳变上限）：该距离 ≤ JUMP_MAX
+                     ⇒ 超过就是不同的人，不是同一人跳变。
+     门限 2（新人）：出现位置离场边 > V_MAX×gap/FPS
+                     ⇒ 它不可能是刚从场边走进来的人 ⇒ 一定是场内已在追踪的某个人。
+   三道都过 + 候选唯一 ⇒ 逻辑上没有第三种可能，直接重连。
+   实测（ylp640_256，5100 帧）：28 个事件全部单候选，重连后追踪号 66→51、
+   寿命中位 61→90 帧。色度（§40）只在多候选时才需要，本片用不上。
+   relink=false 可关掉（行为与改动前完全一致）。 */
+const RELINK_JUMP_MAX = 1.20;   /* 同一人的脚点跳变上限（米） */
+const RELINK_VMAX = 8.0;        /* 冲刺极限（m/s）：走步 1.5 / 小步跑 3 / 交叉步 3.5 */
+function courtEdgeDist(f){
+  /* 到球场矩形边界的距离（米）；在线外返回 0。 */
+  const dx = Math.min(f[0], COURT_W - f[0]), dy = Math.min(f[1], COURT_L - f[1]);
+  return (dx < 0 || dy < 0) ? 0 : Math.min(dx, dy);
+}
+function trackRows(rows, measureOf, relink){
   const MAX_STEP = 0.40, MAX_GAP = 8, MAX_GAP_OCC = 30;
+  /* ★ 2026-12-07 用户要求：追踪号严禁复用（一次运行里只能单调增）。
+     原来距离门限按 min(gap, MAX_GAP=8) 放大，被遮挡时 gap 还能放宽到 30 帧
+     ⇒ 允许 3.25 m 的「瞬移」，#23 就是这样从远端粉色人被接到网前另一个人身上。
+     现在：遮挡只放宽**时间**，不放宽**距离** —— 距离一律按 min(gap, GAP_DIST_CAP) 算。 */
+  const GAP_DIST_CAP = 3;                 /* 0.40×3+0.05 = 1.25 m，超过就不认是同一个人 */
   const active = [];
+  const retired = new Set();              /* 已退役的追踪号：永不再分配、也不许复活 */
   let nextId = 1;
   const out = [], foot = [];
+  let nRelink = 0;
+  /* 帧率从数据里读（相邻两行的时间差），不写死 30。 */
+  let fps = 30;
+  for (let i = 1; i < rows.length && i < 200; i++){
+    const dt = rows[i][0] - rows[i - 1][0];
+    if (dt > 1e-4 && dt < 0.5){ fps = 1 / dt; break; }
+  }
   const gapLimitFor = (tr, infos) => {
     /* 我最后被看到时占的那块图像，现在被别人占了多少？
        被吃掉 >= OCC_CONT → 视为被遮挡，上限放宽到 30 帧。
@@ -1897,7 +1960,7 @@ function trackRows(rows, measureOf){
           if (r < nT && c < nD){
             const tr = activeNow[r], it = infos[c];
             const gap = i - tr.last;
-            const gl = Math.min(gap, MAX_GAP);
+            const gl = Math.min(gap, GAP_DIST_CAP);
             const step = Math.hypot(it.f[0] - tr.z[0], it.f[1] - tr.z[1]);
             const sizeOk = 0.5 <= (it.w + 1) / (tr.w + 1) <= 2.0 &&
                            0.5 <= (it.h + 1) / (tr.h + 1) <= 2.0;
@@ -1932,17 +1995,50 @@ function trackRows(rows, measureOf){
     for (let j = 0; j < infos.length; j++){
       if (used[j]) continue;
       const it = infos[j];
+      /* ★ 物理极限重连：这个新检测是不是上一帧某个轨迹跳变过来的？
+         只看「上一帧（gap=1）消失的轨迹」——gap≥2 实测判别力大幅退化
+         （本对色度角中位 8.6° → 40~60°），所以只接相邻帧。 */
+      let link = null;
+      if (relink && i > 0){
+        const edge = courtEdgeDist(it.f);
+        const cands = [];
+        for (const tr of active){
+          if (i - tr.last !== 1) continue;            // 只接上一帧消失的
+          const d = Math.hypot(it.f[0] - tr.z[0], it.f[1] - tr.z[1]);
+          if (d <= MAX_STEP + 0.05) continue;         // 门限 1：必须是跳变超极限
+          if (d > RELINK_JUMP_MAX) continue;          // 门限 1b：超过就是不同的人
+          if (edge <= RELINK_VMAX / fps) continue;     // 门限 2：可能是场边新人
+          cands.push({tr, d});
+        }
+        /* 候选唯一才接（多候选要靠色度）。已被本帧别的检测接走的轨迹
+           tr.last 已经是 i，会被上面的 gap!==1 排除，不会被抢两次。 */
+        if (cands.length === 1) link = cands[0].tr;
+      }
+      if (link){
+        /* 接回原追踪号：卡尔曼按新位置重置（跳变是噪声不是运动），
+           避免把假速度带进下一帧。 */
+        link.kf = kfNew(it.f[0], it.f[1]);
+        link.z = it.f; link.w = it.w; link.h = it.h; link.last = i; link.box = it.box;
+        used[j] = true;
+        nRelink++;
+        cur.push([link.id, it.ix, it.iy, false, it.p]);
+        continue;
+      }
+      /* 追踪号单调增：nextId 只在分配新轨迹时 +1，重连/关联都只沿用仍在 active 的号 */
       const tr = {id: nextId++, kf: kfNew(it.f[0], it.f[1]), z: it.f,
                   w: it.w, h: it.h, last: i, box: it.box};
       active.push(tr);
       cur.push([tr.id, it.ix, it.iy, false, it.p]);
     }
     for (let k = active.length - 1; k >= 0; k--){
-      if (i - active[k].last > gapLimitFor(active[k], infos)) active.splice(k, 1);
+      if (i - active[k].last > gapLimitFor(active[k], infos)){
+        retired.add(active[k].id);        /* 退役：此后这个号只属于它自己那一段轨迹 */
+        active.splice(k, 1);
+      }
     }
     out.push([t, cur]); foot.push([t, maxStep, nViol]);
   }
-  return {tracks: out, foot};
+  return {tracks: out, foot, nRelink, nIds: nextId - 1, nRetired: retired.size};
 }
 /* 第二步实验变体的脚点追踪：每个变体各算一套，互不混用（脚点口径同 footPtOf）。 */
 function ensureVariantTracks(key){
@@ -1962,10 +2058,298 @@ function ensureVariantTracks(key){
     return {f: q, w: (b[2] - b[0]) * 640, h: (b[3] - b[1]) * 360, ix, iy,
             box: [b[0], b[1], b[2], b[3]]};
   };
-  const r = trackRows(rows, measure);
+  const r = trackRows(rows, measure, true);
   if (!D.vtracks) D.vtracks = {};
   D.vtracks[key] = r;
+  dumpPoseTracks(key);
   return r;
+}
+/* ================= 脚点修正对比：4 套口径（2026-12-07 用户要求） =================
+   把脚点分成 4 条轨道分别显示：无修正 / 时域平滑 / 卡尔曼 / 分支A。
+   ★ 修正结果**只叠加显示，不抹除原计算脚点**（drawPoseExp 里的原始倒三角保持不变）。
+
+   四套都先换算成「地面米制」再算，算完投回画面，这样彼此可直接比较。
+   分支 A = 支撑脚锚定 + 摆动段线性插值（任务书 §33/§34 选定配置：
+   AIR_COST=0.5、MINRUN=5；0.5 是 §34.1 降下来的，4.0 会硬把一只脚标成支撑、
+   造出错误锚点）。踝高固定 0.08 m ⇒ 支撑段内高度恒定 ⇒ 地面位置无歧义。 */
+const FIX_MODES = [
+  {k: 'raw', label: '无修正',   color: '#ffffff'},
+  {k: 'tri', label: '时域平滑', color: '#4ade80'},
+  {k: 'kf',  label: '卡尔曼',   color: '#facc15'},
+  {k: 'brA', label: '分支A',    color: '#f472b6'},
+];
+const FIX_ZA = 0.08;                              /* 踝高（米） */
+const FIX_SIG_KP = 2.5;                           /* 踝关键点单帧噪声（px，实测二阶差分 MAD） */
+const FIX_SIG_STILL = FIX_SIG_KP * Math.SQRT2;    /* 支撑脚帧间位移的 σ */
+const FIX_SIG_SWING = 18.0;                       /* 摆动脚帧间位移的 σ（宽） */
+const FIX_SWITCH = 2.2;                           /* 换脚/起落 的对数惩罚 */
+const FIX_AIR = 0.5;                              /* 进入/保持双脚腾空 的对数惩罚 */
+const FIX_MINRUN = 5;                             /* 最短支撑段（帧） */
+const FIX_TRI_K = 3;                              /* 7 点窗（±3 帧）居中三角权 */
+
+function solve3(A, b){
+  const M = A.map((r, i) => [r[0], r[1], r[2], b[i]]);
+  for (let i = 0; i < 3; i++){
+    let p = i;
+    for (let r = i + 1; r < 3; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+    if (Math.abs(M[p][i]) < 1e-12) return null;
+    const tmp = M[i]; M[i] = M[p]; M[p] = tmp;
+    const d = M[i][i];
+    for (let c = i; c < 4; c++) M[i][c] /= d;
+    for (let r = 0; r < 3; r++){
+      if (r === i) continue;
+      const f = M[r][i]; if (!f) continue;
+      for (let c = i; c < 4; c++) M[r][c] -= f * M[i][c];
+    }
+  }
+  return [M[0][3], M[1][3], M[2][3]];
+}
+/* 相机（投影矩阵 P + 地面单应），标定改了要失效：调用方在重算时清 D._fixCam */
+function fixCam(){
+  const z = courtZones(); if (!z) return null;
+  const Hg = homographyFromCourt(z); if (!Hg) return null;
+  const Hn = homographyFromNetPlane();
+  const P = Hn ? cameraFromPlanes(Hg, Hn) : null;
+  if (!P) return null;
+  const col = i => [P[0][i], P[1][i], P[2][i]];
+  return {P, c1: col(0), c2: col(1), c3: col(2), p4: col(3), Hg};
+}
+/* 图像归一化 (u,v) + 离地高度 z → 地面米制 (X,Y)。相机射线与 z 平面求交。
+   用 z 平面而不是地面单应：踝在 0.08 m 高处，直接按地面读会把纵深读远
+   （放大倍数 H/(H−z) = 1.69/1.61 ≈ 1.05，远端 (Y−Cy)≈5 m ⇒ 0.25 m 偏差）。 */
+function groundAtZ(cam, u, v, z){
+  const {c1, c2, c3, p4} = cam;
+  /* 图像齐次 [u·W, v·W, W] = c1·X + c2·Y + c3·z + p4
+     ⇒ c1·X + c2·Y − [u,v,1]·W = −c3·z − p4 */
+  const A = [[c1[0], c2[0], -u], [c1[1], c2[1], -v], [c1[2], c2[2], -1]];
+  const b = [-c3[0] * z - p4[0], -c3[1] * z - p4[1], -c3[2] * z - p4[2]];
+  const s = solve3(A, b);
+  if (!s || !isFinite(s[0]) || !isFinite(s[1])) return null;
+  return [s[0], s[1]];
+}
+/* 分支A 支撑检测：双脚联合 Viterbi，4 状态（0=支撑 1=摆动）。
+   观测 = 踝关键点**帧间位移**（窗长 1，时间分辨率最高），靠时间结构压噪声。 */
+const FIX_STATES = [[0, 0], [0, 1], [1, 0], [1, 1]];
+function fixEmit(d, swing){
+  const s = swing ? FIX_SIG_SWING : FIX_SIG_STILL;
+  return -0.5 * (d / s) * (d / s) - Math.log(s);
+}
+function fixTrans(a, b){
+  let c = 0;
+  if (a !== b) c += FIX_SWITCH;
+  if (a[0] + a[1] === 2) c += FIX_AIR;
+  if (b[0] + b[1] === 2) c += FIX_AIR;
+  return c;
+}
+function fixViterbi(trL, trR){
+  /* trL/trR: {帧号: [像素x, 像素y]}。返回 {L:{帧号:是否支撑}, R:{...}} */
+  const idx = Object.keys(trL).map(Number).filter(i => i in trR).sort((a, b) => a - b);
+  if (idx.length < 4) return null;
+  const dL = {}, dR = {};
+  for (let k = 1; k < idx.length; k++){
+    const a = idx[k - 1], b = idx[k];
+    if (b - a !== 1) continue;
+    dL[b] = Math.hypot(trL[b][0] - trL[a][0], trL[b][1] - trL[a][1]);
+    dR[b] = Math.hypot(trR[b][0] - trR[a][0], trR[b][1] - trR[a][1]);
+  }
+  const seq = idx.filter(i => i in dL);
+  if (seq.length < 4) return null;
+  const n = seq.length, S = 4;
+  const cost = [], back = [];
+  for (let k = 0; k < n; k++){
+    const i = seq[k];
+    const e = FIX_STATES.map(s => fixEmit(dL[i], s[0]) + fixEmit(dR[i], s[1]));
+    const c = new Array(S).fill(0), bk = new Array(S).fill(0);
+    if (k === 0){ for (let j = 0; j < S; j++) c[j] = e[j]; }
+    else {
+      for (let j = 0; j < S; j++){
+        let best = -Infinity, bm = 0;
+        for (let m = 0; m < S; m++){
+          const v = cost[k - 1][m] - fixTrans(FIX_STATES[m], FIX_STATES[j]);
+          if (v > best){ best = v; bm = m; }
+        }
+        c[j] = best + e[j]; bk[j] = bm;
+      }
+    }
+    cost.push(c); back.push(bk);
+  }
+  let s = 0;
+  for (let j = 1; j < S; j++) if (cost[n - 1][j] > cost[n - 1][s]) s = j;
+  const path = [s];
+  for (let k = n - 1; k > 0; k--) path.push(back[k][path[path.length - 1]]);
+  path.reverse();
+  const out = {L: {}, R: {}};
+  for (let k = 0; k < n; k++){
+    out.L[seq[k]] = FIX_STATES[path[k]][0] === 0;
+    out.R[seq[k]] = FIX_STATES[path[k]][1] === 0;
+  }
+  /* 强制最短支撑段 */
+  for (const f of ['L', 'R']){
+    let cur = [];
+    for (const i of seq){
+      if (out[f][i]) cur.push(i);
+      else {
+        if (cur.length && cur.length < FIX_MINRUN) for (const j of cur) out[f][j] = false;
+        cur = [];
+      }
+    }
+    if (cur.length && cur.length < FIX_MINRUN) for (const j of cur) out[f][j] = false;
+  }
+  return out;
+}
+/* 支撑段锚定（段内中位）+ 摆动段线性插值 → 每帧该脚的地面位置 */
+function fixAnchor(cam, tr, flags, z){
+  const keys = Object.keys(tr).map(Number).sort((a, b) => a - b);
+  const runs = [];
+  let cur = [];
+  for (const i of keys){
+    if (flags[i]) cur.push(i);
+    else { if (cur.length){ runs.push([cur[0], cur[cur.length - 1]]); cur = []; } }
+  }
+  if (cur.length) runs.push([cur[0], cur[cur.length - 1]]);
+  const anc = [];
+  for (const [i0, i1] of runs){
+    const pts = [];
+    for (let i = i0; i <= i1; i++){
+      if (!(i in tr)) continue;
+      const g = groundAtZ(cam, tr[i][0], tr[i][1], z);
+      if (g) pts.push(g);
+    }
+    if (!pts.length) continue;
+    const sx = pts.map(p => p[0]).sort((a, b) => a - b);
+    const sy = pts.map(p => p[1]).sort((a, b) => a - b);
+    anc.push({i0, i1, x: sx[Math.floor(sx.length / 2)], y: sy[Math.floor(sy.length / 2)]});
+  }
+  if (!anc.length) return null;
+  const pf = {};
+  for (const i of keys){
+    const hit = anc.find(a => a.i0 <= i && i <= a.i1);
+    if (hit){ pf[i] = [hit.x, hit.y]; continue; }
+    const pv = anc.filter(a => a.i1 < i), nx = anc.filter(a => a.i0 > i);
+    if (pv.length && nx.length){
+      const a = pv[pv.length - 1], b = nx[0];
+      const w = (i - a.i1) / (b.i0 - a.i1);
+      pf[i] = [a.x + w * (b.x - a.x), a.y + w * (b.y - a.y)];
+    } else if (pv.length){ const a = pv[pv.length - 1]; pf[i] = [a.x, a.y]; }
+    else { const b = nx[0]; pf[i] = [b.x, b.y]; }
+  }
+  return pf;
+}
+/* 算某个变体的 4 套脚点。返回 {追踪号: {t:[], i:[], raw:[], tri:[], kf:[], brA:[]|null}} */
+function footFixTracks(key){
+  if (!D.vfix) D.vfix = {};
+  if (D.vfix[key]) return D.vfix[key];
+  const tr = ensureVariantTracks(key);
+  if (!tr) return null;
+  const Hi = courtTrackerHi(); if (!Hi) return null;
+  const cam = fixCam(); if (!cam) return null;
+  const VW = video.videoWidth || 1920, VH = video.videoHeight || 1080;
+  const byId = {};
+  for (let i = 0; i < tr.tracks.length; i++){
+    const row = tr.tracks[i];
+    const t = row[0];
+    for (const e of (row[1] || [])){
+      const p = e[4] || {};
+      const b = p.bbox; if (!b || b.length < 4) continue;
+      const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
+      const g = applyH(Hi, ft[0], ft[1]);
+      if (!g || !isFinite(g[0]) || !isFinite(g[1])) continue;
+      const kp = p.kpts || [];
+      const ok = j => kp[j] && kp[j][2] >= 0.2;
+      (byId[e[0]] = byId[e[0]] || []).push({
+        i, t, g, ft,
+        aL: ok(15) ? [kp[15][0], kp[15][1]] : null,
+        aR: ok(16) ? [kp[16][0], kp[16][1]] : null,
+      });
+    }
+  }
+  const out = {};
+  for (const id in byId){
+    const s = byId[id];
+    if (s.length < 3) continue;
+    const o = {t: s.map(q => q.t), i: s.map(q => q.i),
+               fimg: s.map(q => q.ft)};   /* 图像归一化脚点：raw 档直接用它，不绕场地换算 */
+    /* ① 无修正（v3 脚点的地面读数） */
+    o.raw = s.map(q => q.g);
+    /* ② 时域平滑：7 点居中三角权，只用相邻帧、不跨断点 */
+    o.tri = s.map((q, k) => {
+      let sw = 0, sx = 0, sy = 0;
+      for (let j = -FIX_TRI_K; j <= FIX_TRI_K; j++){
+        const m = k + j;
+        if (m < 0 || m >= s.length) continue;
+        if (Math.abs(s[m].i - q.i) > FIX_TRI_K + 1) continue;
+        const w = FIX_TRI_K + 1 - Math.abs(j);
+        sw += w; sx += w * s[m].g[0]; sy += w * s[m].g[1];
+      }
+      return [sx / sw, sy / sw];
+    });
+    /* ③ 卡尔曼（用页面自己的 KF_* 常量，逐轨迹前向滤波） */
+    const kf = kfNew(s[0].g[0], s[0].g[1]);
+    o.kf = [];
+    for (let k = 0; k < s.length; k++){
+      if (k > 0){
+        const steps = Math.max(1, s[k].i - s[k - 1].i);
+        for (let q = 0; q < steps; q++) kfPredict(kf);
+      }
+      const r = kfInnovate(kf, s[k].g);
+      kfUpdate(kf, r[0], r[1]);
+      o.kf.push([kf.p[0], kf.p[1]]);
+    }
+    /* ④ 分支A：支撑脚锚定 + 摆动段插值，两脚中点 */
+    o.brA = null;
+    const pxL = {}, pxR = {}, nL = {}, nR = {};
+    for (const q of s){
+      if (q.aL){ pxL[q.i] = [q.aL[0] * VW, q.aL[1] * VH]; nL[q.i] = q.aL; }
+      if (q.aR){ pxR[q.i] = [q.aR[0] * VW, q.aR[1] * VH]; nR[q.i] = q.aR; }
+    }
+    const stc = fixViterbi(pxL, pxR);
+    if (stc){
+      const pL = fixAnchor(cam, nL, stc.L, FIX_ZA);
+      const pR = fixAnchor(cam, nR, stc.R, FIX_ZA);
+      if (pL && pR){
+        o.brA = s.map(q => (pL[q.i] && pR[q.i])
+          ? [(pL[q.i][0] + pR[q.i][0]) / 2, (pL[q.i][1] + pR[q.i][1]) / 2] : null);
+      }
+    }
+    out[id] = o;
+  }
+  D.vfix[key] = out;
+  return out;
+}
+/* 调试用：把某个变体的「追踪号 + 轨迹」（含框与关键点）发给服务端落盘到
+   sig/pose_tracks_<变体>.json。离线排查时读这份文件即可，追踪号与页面完全一致，
+   不必再离线复刻追踪器。控制台里可手动调 dumpPoseTracks('ylp640_256') 重写。 */
+async function dumpPoseTracks(key){
+  const tr = D.vtracks && D.vtracks[key];
+  if (!tr || !tr.tracks || !tr.tracks.length) return null;
+  const rows = [];
+  for (const [t, cur] of tr.tracks){
+    const dets = [];
+    for (const e of cur){
+      const p = e[4] || {};
+      dets.push({id: e[0], ix: e[1], iy: e[2], viol: !!e[3],
+                 bbox: p.bbox, kpts: p.kpts, score: p.score});
+    }
+    rows.push({t, dets});
+  }
+  try{
+    const j = await (await fetch('/api/pose_tracks/dump', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: D.path || '', variant: key,
+                            fps: (D.pexp && D.pexp.fps) || 30,
+                            rows, foot: tr.foot}),
+    })).json();
+    if (j && j.ok){
+      console.log('[轨迹落盘] ' + key + ' → ' + j.file + '（' + j.n_frames + ' 帧 / '
+                  + j.n_det + ' 个检测 / ' + j.n_ids + ' 个追踪号）');
+    } else {
+      console.warn('[轨迹落盘] 失败：' + ((j && j.error) || '未知错误'));
+    }
+    return j;
+  }catch(e){
+    console.warn('[轨迹落盘] 失败：' + e.message);
+    return null;
+  }
 }
 function poseRowAt(list, t){
   if (!list || !list.length) return null;
@@ -1989,9 +2373,93 @@ function rowIndexAt(list, t, tol){
   if (best > 0 && Math.abs(list[best - 1][0] - t) < Math.abs(list[best][0] - t)) best--;
   return Math.abs(list[best][0] - t) <= (tol == null ? 0.12 : tol) ? best : -1;
 }
+/* 脚点修正对比：4 套口径各自一个独立开关（DBG.fix[k]），叠加层 + 短拖尾。
+   ★ 不抹除原始脚点：drawPoseExp 的倒三角照旧画；raw 这一档只画白色拖尾 + 空心圈。
+   形状区分：无修正=空心圈、时域平滑=方块、卡尔曼=菱形、分支A=圆。
+   ★ 独立通道：不依赖「640+320 / 640+256」那两条轨道是否勾选。 */
+function fixVariantKey(){
+  let vi = POSE_ON.find(i => DBG.pose[i]);
+  if (vi === undefined) vi = POSE_ON[0];
+  return POSE_META[vi] ? POSE_META[vi].key : null;
+}
+function drawFootFixOverlay(w, h){
+  if (!DBG.fix.some(Boolean)) return;
+  const key = fixVariantKey();
+  if (!key) return;
+  const fx = footFixTracks(key);
+  if (!fx) return;
+  const tr = ensureVariantTracks(key);
+  if (!tr) return;
+  const cam = fixCam(); if (!cam) return;
+  const t = video.currentTime || 0;
+  const TRAIL = 45;
+  /* ★ 遍历源必须与画面框同源：只看「当前这一帧实际存在的检测」。
+     原来遍历 fx 的所有追踪号，会把「当前帧已经没有检测、但轨迹里还留着历史点」
+     的号也画出来 —— 那些点属于别的时刻，位置自然与画面对不上（用户截图里
+     飘在空地上的黄菱形/粉圆）。现在只画 tr.tracks 当前行里真实存在的 e[0]。 */
+  const ti = rowIndexAt(tr.tracks, t);
+  if (ti < 0) return;
+  const cur = tr.tracks[ti][1] || [];
+  const seen = new Set();
+  for (const e of cur){
+    const id = String(e[0]);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const o = fx[id];
+    if (!o) continue;
+    /* 当前时刻在轨迹里的下标（o.t 升序） */
+    let k = -1;
+    for (let j = 0; j < o.t.length; j++){ if (o.t[j] <= t + 1e-6) k = j; else break; }
+    if (k < 0 || Math.abs(o.t[k] - t) > 0.12) continue;
+    for (let mi = 0; mi < FIX_MODES.length; mi++){
+      if (!DBG.fix[mi]) continue;
+      const m = FIX_MODES[mi];
+      /* ★ raw 档直接用图像脚点（与倒三角同一个数，天然重合，不经过场地单应）；
+         其余三档是地面坐标，用 cam.Hg 投回图像。 */
+      const arr = m.k === 'raw' ? o.fimg : o[m.k];
+      if (!arr) continue;
+      const proj = a => (m.k === 'raw' ? a : applyH(cam.Hg, a[0], a[1]));
+      const pts = [];
+      for (let j = Math.max(0, k - TRAIL); j <= k; j++){
+        const a = arr[j];
+        if (!a) continue;
+        const q = proj(a);
+        if (q && isFinite(q[0]) && isFinite(q[1])) pts.push([q[0] * w, q[1] * h]);
+      }
+      if (!pts.length) continue;
+      const span = Math.max(1, pts.length - 1);
+      for (let j = 1; j < pts.length; j++){
+        dbgCtx.globalAlpha = 0.15 + 0.75 * j / span;
+        dbgCtx.strokeStyle = m.color; dbgCtx.lineWidth = 2;
+        dbgCtx.beginPath(); dbgCtx.moveTo(pts[j - 1][0], pts[j - 1][1]);
+        dbgCtx.lineTo(pts[j][0], pts[j][1]); dbgCtx.stroke();
+      }
+      const cur = arr[k];
+      if (!cur) continue;
+      const q = proj(cur);
+      if (!q || !isFinite(q[0]) || !isFinite(q[1])) continue;
+      const x = q[0] * w, y = q[1] * h;
+      dbgCtx.globalAlpha = 1;
+      dbgCtx.strokeStyle = '#000'; dbgCtx.lineWidth = 1.5;
+      dbgCtx.fillStyle = m.color;
+      dbgCtx.beginPath();
+      if (m.k === 'tri'){ dbgCtx.rect(x - 5, y - 5, 10, 10); dbgCtx.fill(); dbgCtx.stroke(); }
+      else if (m.k === 'kf'){
+        dbgCtx.moveTo(x, y - 7); dbgCtx.lineTo(x + 7, y);
+        dbgCtx.lineTo(x, y + 7); dbgCtx.lineTo(x - 7, y); dbgCtx.closePath();
+        dbgCtx.fill(); dbgCtx.stroke();
+      } else if (m.k === 'brA'){
+        dbgCtx.arc(x, y, 6, 0, Math.PI * 2); dbgCtx.fill(); dbgCtx.stroke();
+      } else {                                   /* raw：空心圈，不盖住原始倒三角 */
+        dbgCtx.arc(x, y, 8, 0, Math.PI * 2);
+        dbgCtx.strokeStyle = '#fff'; dbgCtx.lineWidth = 1.6; dbgCtx.stroke();
+      }
+    }
+  }
+  dbgCtx.globalAlpha = 1;
+}
 function drawFootTrail(w, h, rows, idx, entry, color){
-  if (!rows || idx < 0 || !entry) return;
-  const TRAIL = 60, DOT_R = 4, LINE_W = DOT_R * 2;
+  if (!rows || idx < 0 || !entry) return;  const TRAIL = 60, DOT_R = 4, LINE_W = DOT_R * 2;
   const id = entry[0];
   const pts = [];
   for (let k = Math.max(0, idx - TRAIL); k <= idx; k++){
@@ -2079,6 +2547,8 @@ function drawPoseExp(w, h){
       dbgCtx.closePath();
       dbgCtx.fillStyle = color; dbgCtx.fill();
       dbgCtx.strokeStyle = '#000'; dbgCtx.lineWidth = 1.2; dbgCtx.stroke();
+      /* ★ 4 套脚点修正叠加（不抹除上面这个原始倒三角） */
+      /* 脚点修正叠加改由 drawFootFixOverlay 独立通道负责（不依赖本轨道开关） */
       drawSkeleton(w, h, null, kp, color);
       dbgCtx.globalAlpha = 1;
       dbgCtx.font = 'bold 16px "Segoe UI",sans-serif';
@@ -2099,6 +2569,7 @@ async function ensurePoseExp(){
     D.pexp = j;
     D.pexpWrist = null;
     D.vtracks = {};
+    D.vfix = {};                 /* ★ 原来漏清：换视频后修正脚点会停在上一段视频的位置 */
     ensurePoseWrist();
     draw();
     drawDbgOverlay();
@@ -2854,7 +3325,7 @@ function roiDraw(w, h){
   if (!z && courtEdit){
     roiCtx.font = '14px "Segoe UI",sans-serif'; roiCtx.textBaseline = 'top';
     roiCtx.fillStyle = 'rgba(255,120,120,.95)';
-    roiCtx.fillText('右键线设类别：左边线/右边线/球网投影/网带/左右立柱/近底线/远底线', 10, 10);
+    roiCtx.fillText('右键线设类别：左边线/右边线/球网投影/网带/左右立柱/近底线/远底线/近远发球底线', 10, 10);
   }
 }
 function drawLoupe(clientX, clientY){
@@ -2899,18 +3370,24 @@ function drawLoupe(clientX, clientY){
   placeLoupe(loupeCv, clientX, clientY, size);
   loupeCv.style.display = 'block';
 }
-/* 放大窗位置：默认放在光标「左上角」（不挡视线）；左上角放不下（超出画面区）就翻到右下角，
-   最后再按画面区边界兜一下，保证整块都看得见。球场标定的放大镜和 debug 放大镜共用。 */
+/* 放大窗位置：默认在光标「左上角」（不挡视线）。左上角超出画面区时不翻面，
+   而是**贴紧画面边缘**；只有贴边后的窗口会压到鼠标指针时，才换到右下角。
+   球场标定的放大镜和 debug 放大镜共用这一套。 */
 function placeLoupe(el, clientX, clientY, size){
   const s = $('stage').getBoundingClientRect();
   const cx = clientX - s.left, cy = clientY - s.top;
-  let lx = cx - size - 18, ly = cy - size - 18;
-  if (lx < 0) lx = cx + 18;
-  if (ly < 0) ly = cy + 18;
-  if (lx + size > s.width) lx = Math.max(0, s.width - size);
-  if (ly + size > s.height) ly = Math.max(0, s.height - size);
-  el.style.left = Math.max(0, lx) + 'px';
-  el.style.top = Math.max(0, ly) + 'px';
+  const PAD = 18;
+  const fx = v => Math.max(0, Math.min(v, Math.max(0, s.width - size)));
+  const fy = v => Math.max(0, Math.min(v, Math.max(0, s.height - size)));
+  // 窗口是否压到指针（左右各留 2 px 余量，边框不贴着光标）
+  const hit = (x, y) => cx > x - 2 && cx < x + size + 2 && cy > y - 2 && cy < y + size + 2;
+  let lx = fx(cx - size - PAD), ly = fy(cy - size - PAD);
+  if (hit(lx, ly)){                       // 贴边后仍压到指针 → 换到右下角
+    lx = fx(cx + PAD); ly = fy(cy + PAD);
+    if (hit(lx, ly)){ lx = fx(0); ly = fy(0); }   // 窗口比画面还大时退到左上角
+  }
+  el.style.left = lx + 'px';
+  el.style.top = ly + 'px';
 }
 /* ---------- debug「放大镜」 ----------
    勾上后用鼠标在播放画面上悬停，光标旁出现一块局部放大图（和球场标定里的放大镜同一个思路）：
@@ -3128,6 +3605,7 @@ roiCv.addEventListener('pointerup', e => {
   if (!courtDrag) return;
   courtDrag = null;
   try { roiCv.releasePointerCapture(e.pointerId); } catch(_){}
+  invalidateGroundCache();            /* ★ 拖完线标定已变，追踪/脚点缓存作废 */
   saveCourtSoon();
 });
 roiCv.addEventListener('pointerleave', () => { loupeCv.style.display = 'none'; });
@@ -3159,6 +3637,7 @@ function openCourtTypeMenu(x, y, idx){
       }
       courtSel = courtData.lines.indexOf(chosen);
       courtSelEnd = null;
+      invalidateGroundCache();          /* ★ 标定变了，追踪/脚点缓存作废 */
       courtInfoText(); roiLayout(); saveCourtSoon();
     });
   }
@@ -3186,6 +3665,7 @@ async function detectCourtLines(){
     const j = await r.json();
     if (!r.ok || j.error) return toast('检测失败：' + (j.error || ''));
     courtData = normCourt(j);
+    invalidateGroundCache();
     courtSel = -1; courtSelEnd = null;
     courtInfoText(); roiLayout(); saveCourtSoon();
     toast('检测到 ' + courtData.lines.length + ' 条线；右键线可改类别');
@@ -3203,14 +3683,14 @@ if (_csc){
 }
 // debug 叠加层各自独立：地面活动（帧差）/ 两个第二步姿态实验变体
 const POSE_META = [
-  // lane：时间轴左侧标签（PADL=78px 宽，写全称会被裁掉，所以只用短名）
-  {key: 'ylp640_320', label: '人形YLP640+YLP320', lane: '+YLP320', short: '320', color: '#22d3ee'},
-  {key: 'ylp640_256', label: '人形YLP640+YLP256', lane: '+YLP256', short: '256', color: '#60a5fa'},
+  // lane：时间轴左侧的轨道名（左侧留出勾选框，起始 x 见 LABX）。短名，写全称会被裁掉。
+  {key: 'ylp640_320', label: '人形640+320', lane: '640+320', short: '320', color: '#22d3ee'},
+  {key: 'ylp640_256', label: '人形640+256', lane: '640+256', short: '256', color: '#60a5fa'},
 ];
 // 实际启用的姿态实验变体下标（geom 画几条轨道、哪几个叠加层、算哪几份腕速都看它）
 const POSE_ON = POSE_META.map((m, i) => i).filter(i => !POSE_META[i].off);
-const DBG = { diff: false, vhit: false, pose: [false, false] };
-function dbgAny(){ return DBG.diff || DBG.pose.some(Boolean); }
+const DBG = { diff: false, vhit: false, fix: [false, false, false, false], pose: [false, false] };
+function dbgAny(){ return DBG.diff || DBG.pose.some(Boolean) || DBG.fix.some(Boolean); }
 function saveDbg(){
   try{ localStorage.setItem('tl.dbg', JSON.stringify(DBG)); }catch(_){}
 }
@@ -3218,39 +3698,41 @@ function applyPeopleAlgo(){
   if (!dbgAny()){ dbgCv.style.display = 'none'; return; }
   dbgLayout();
   if (DBG.diff) loadGround();
-  if (DBG.pose.some(Boolean)) ensurePoseExp();
+  if (DBG.pose.some(Boolean) || DBG.fix.some(Boolean)) ensurePoseExp();
   drawDbgOverlay();
 }
-for (const [key, id] of [['diff', 'dbgDiffChk']]){
-  const el = $(id);
-  if (!el) continue;
+/* debug 叠加层开关：勾选框画在时间轴轨道名左侧（见 laneChk），不再放 debug 面板里。
+   kind='diff'：地面活动（帧差）；kind='pose'：第二步姿态实验变体；
+   kind='fix'：脚点修正对比（4 条轨道：无修正/时域平滑/卡尔曼/分支A） */
+function toggleDbg(kind, idx){
+  if (kind === 'diff') DBG.diff = !DBG.diff;
+  else if (kind === 'fix'){
+    DBG.fix[idx] = !DBG.fix[idx];        // 每条修正轨道一个独立开关
+    if (DBG.fix[idx]) ensurePoseExp();
+  }
+  else {
+    DBG.pose[idx] = !DBG.pose[idx];
+    if (DBG.pose[idx]) ensurePoseExp();
+  }
+  saveDbg();
+  applyPeopleAlgo();
+  fitCanvas();
+  draw();
+}
+/* 勾选状态只从 localStorage 恢复（面板里已经没有 checkbox 了） */
+(function restoreDbg(){
   try{
     const o = JSON.parse(localStorage.getItem('tl.dbg') || '{}');
-    DBG[key] = !!o[key];
+    DBG.diff = !!o.diff;
+    /* fix 兼容两种旧格式：布尔（4 条共用）→ 展开成 4 个 true；数组 → 逐条取 */
+    if (Array.isArray(o.fix)) DBG.fix = FIX_MODES.map((_, k) => !!o.fix[k]);
+    else DBG.fix = FIX_MODES.map(() => !!o.fix);
+    for (let i = 0; i < POSE_META.length; i++){
+      if (POSE_META[i].off) { DBG.pose[i] = false; continue; }
+      DBG.pose[i] = !!(o.pose && o.pose[i]);
+    }
   }catch(_){}
-  el.checked = DBG[key];
-  el.onchange = () => {
-    DBG[key] = el.checked;
-    saveDbg();
-    applyPeopleAlgo();
-  };
-}
-for (let i = 0; i < POSE_META.length; i++){
-  // 已下线的变体没有勾选框 → el 为 null，DBG.pose[i] 保持 false（localStorage 里的旧勾选也一并作废）
-  const el = $('dbgPose' + i);
-  if (!el) { if (POSE_META[i] && POSE_META[i].off) DBG.pose[i] = false; continue; }
-  try{
-    const o = JSON.parse(localStorage.getItem('tl.dbg') || '{}');
-    DBG.pose[i] = !!(o.pose && o.pose[i]);
-  }catch(_){}
-  el.checked = DBG.pose[i];
-  el.onchange = () => {
-    DBG.pose[i] = el.checked;
-    saveDbg();
-    if (el.checked) ensurePoseExp();
-    applyPeopleAlgo();
-  };
-}
+})();
 if (dbgAny()) applyPeopleAlgo();
 // 叠加层跟随视频逐帧刷新：data 是服务端 10 Hz，但重绘按屏幕帧率走，
 // 每一帧都显示热区；暂停时也保持最后一帧的热区，避免闪烁。
@@ -3260,6 +3742,15 @@ if (dbgAny()) applyPeopleAlgo();
 })();
 // 场地线改为纯手工标定（自动检测已移除）
 $('courtEditBtn').onclick = () => setCourtEdit(!courtEdit);
+$('courtAddBtn').onclick = () => {
+  if (!courtEdit) setCourtEdit(true);
+  // 在画面中间加一条水平参考线（unknown），用户拖到目标位置后右键设类别
+  courtData.lines.push({p1: [0.30, 0.60], p2: [0.70, 0.60], type: 'unknown'});
+  courtSel = courtData.lines.length - 1; courtSelEnd = null;
+  invalidateGroundCache();            /* ★ 加线也是改标定 */
+  courtInfoText(); roiLayout(); saveCourtSoon();
+  toast('已加一条线，拖到目标位置后右键设类别');
+};
 video.addEventListener('loadedmetadata', () => {
   loadGround();
   roiLayout(); refreshPeople(true);
@@ -3317,11 +3808,13 @@ $('stage').addEventListener('contextmenu', e => e.preventDefault());
    4) 点某个回合条目 → 只有这一条。
    暂停、改速度、调音量、拖动进度条都不会改变当前列表。
 
-   左右键 = 当前进度前后跳 5s×当前播放速度；跳出当前视频时，剩余步长带到
+   左右键 = 当前进度前后跳 5s×当前播放速度（不是固定 5 秒：0.1× 一步 0.5 秒、
+   0.25× 一步 1.25 秒、2× 一步 10 秒）；跳出当前视频时，剩余步长带到
    当前列表的上/下一个视频；列表到头/到尾则提示并循环整个列表。
    Shift+左右 = 直接切换到当前列表的上/下一个视频。 */
 const NAV_STEP = 5;   // 基础步长（秒），实际乘以当前播放速度
 /* 方向键步长用的「有效速度」：
+   0.1× → 一步 5×0.1 = 0.5 s；
    0.25× → 一步 5×0.25 = 1.25 s；
    1fps 模式下视频元素的 playbackRate 是 1（视频停着、每秒推一帧），
    真正的时间流速是 1/fps，所以按 1 帧/秒算 → 一步 5 帧（30fps 约 0.167 s）。 */
@@ -4929,7 +5422,9 @@ async function copyText(t){
 
 /* ---------- 时间轴 ---------- */
 let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
-const PADL = 78, PADR = 10;
+/* 左侧留出勾选框（11px）+ 轨道名。PADL 要能放下最长的轨道名「地面活动（帧差）」（11px 字体 ≈ 88px）
+   → 20（name 起点）+ 88 + 留白 = 112 */
+const PADL = 112, PADR = 10, LABX = 20, CHK = 11;
 const xOf = t => PADL + (t - D.view0) / D.span * (W - PADL - PADR);
 const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
 
@@ -4937,7 +5432,7 @@ const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
    「机标」轨道紧跟其后，同样高度加倍：上半部发球画/死球画，下半部击球声。
    §2026-12-06：YLP 实验轨道高度加倍（16→32），声音频谱高度减半（120→60）；
    频谱是最后一条轨道，画布高度按几何收紧（见 fitCanvas），频谱直接贴住窗口底部。
-   §2026-12-06：YLP640 原始关键点下线 → px 轨道只剩 POSE_ON 里启用的变体（+YLP320 / +YLP256），
+   §2026-12-06：YLP640 原始关键点下线 → px 轨道只剩 POSE_ON 里启用的变体（640+320 / 640+256），
    轨道对象带上 idx 指回 POSE_META 下标，绘图仍按老代码走。 */
 function geom(){
   const gap = 4;
@@ -4947,6 +5442,10 @@ function geom(){
   g.mix = {y, h: 32}; y += 32 + gap;
   g.px = [];
   for (const i of POSE_ON){ g.px.push({y, h: 32, idx: i}); y += 32 + gap; }
+  /* 脚点修正对比：4 条轨道（无修正/时域平滑/卡尔曼/分支A）。
+     ★ 常驻显示 —— 以前是「勾选才出现」，但勾选框画在轨道上，等于永远点不到（死循环）。 */
+  g.fix = [];
+  for (let k = 0; k < FIX_MODES.length; k++){ g.fix.push({y, h: 26, k}); y += 26 + gap; }
   g.gdiff = {y, h: 16}; y += 16 + gap;
   g.spec = {y, h: 60}; y += 60 + 4;
   g.axis = y;
@@ -4982,7 +5481,7 @@ function laneBar(a, b, lane, fill, stroke){
 
 function drawHitLane(lane, list, label, color, capColor, negList){
   ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-  ctx.fillText(label, 4, lane.y + lane.h / 2);
+  ctx.fillText(label, LABX, lane.y + lane.h / 2);
   ctx.fillStyle = '#2a313a';
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
@@ -5026,7 +5525,7 @@ function drawHitLane(lane, list, label, color, capColor, negList){
 /* 球落轨道：倒三角（球往下落），橙色，和人标击球的红、机标击球（声音）的黄都分得开 */
 function drawLandLane(lane, list){
   ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-  ctx.fillText('人标球落', 4, lane.y + lane.h / 2);
+  ctx.fillText('人标球落', LABX, lane.y + lane.h / 2);
   ctx.fillStyle = 'rgba(255,255,255,.04)';
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   if (!list || !list.length) return;
@@ -5044,7 +5543,7 @@ function drawLandLane(lane, list){
 
 function drawAutoLandLane(lane, list){
   ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-  ctx.fillText('机标球落（声音）', 4, lane.y + lane.h / 2);
+  ctx.fillText('机标球落（声音）', LABX, lane.y + lane.h / 2);
   ctx.fillStyle = 'rgba(255,255,255,.04)';
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   if (!list || !list.length) return;
@@ -5062,7 +5561,7 @@ function drawAutoLandLane(lane, list){
 
 function drawMarkLane(lane, list, label, col, autoList){
   ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-  ctx.fillText(label, 4, lane.y + lane.h / 2);
+  ctx.fillText(label, LABX, lane.y + lane.h / 2);
   ctx.fillStyle = '#2a313a';
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
@@ -5080,10 +5579,29 @@ function drawMarkLane(lane, list, label, col, autoList){
   draw(list, 1);          // 人标（手工点击）
 }
 
+/* 轨道名左侧的勾选框（画在画布上；点击轨道名这一栏 = 切换该叠加层，见 cv.pointerdown）。
+   chk 传 undefined 表示这条轨道没有开关，只画轨道名。 */
+function laneChk(lane, on){
+  const x = 5, y = lane.y + lane.h / 2 - CHK / 2;
+  ctx.save();
+  ctx.lineWidth = 1.2;
+  ctx.fillStyle = on ? '#2b6cb0' : 'rgba(255,255,255,.04)';
+  ctx.strokeStyle = on ? '#7fb2ea' : '#4a5563';
+  ctx.beginPath(); ctx.rect(x + .5, y + .5, CHK, CHK); ctx.fill(); ctx.stroke();
+  if (on){                                     // 勾
+    ctx.strokeStyle = '#eaf2ff'; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x + 2.2, y + 5.6); ctx.lineTo(x + 4.5, y + 8.2); ctx.lineTo(x + 9.0, y + 3.0);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /* 合并轨道：上半部机标竖线，下半部人标三角 */
-function laneBg(lane, label){
+function laneBg(lane, label, chk){
+  if (chk !== undefined) laneChk(lane, chk);
   ctx.fillStyle = '#8b97a6'; ctx.font = '11px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-  ctx.fillText(label, 4, lane.y + lane.h / 2);
+  ctx.fillText(label, LABX, lane.y + lane.h / 2);
   ctx.fillStyle = '#2a313a';                     // 轨道内部：灰色，和时间轴的黑底分开
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   return lane.y + lane.h / 2;
@@ -5202,7 +5720,7 @@ function drawVhitSplit(lane){
   laneBg(lane, '击球画');
   if (!D.vscore.length && !(D.vevents || []).length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif';
-    ctx.fillText('未生成', 112, lane.y + lane.h / 2);
+    ctx.fillText('未生成', PADL + 6, lane.y + lane.h / 2);
     return;
   }
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
@@ -5225,7 +5743,7 @@ function drawServeLane(lane){
   const gs = D.gonsets || [];
   if (!gs.length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif';
-    ctx.fillText('无发球', 112, lane.y + lane.h / 2);
+    ctx.fillText('无发球', PADL + 6, lane.y + lane.h / 2);
     return;
   }
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
@@ -5247,7 +5765,7 @@ function drawDeadLane(lane){
   const ds = D.gdeads || [];
   if (!ds.length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif';
-    ctx.fillText('无死球', 112, lane.y + lane.h / 2);
+    ctx.fillText('无死球', PADL + 6, lane.y + lane.h / 2);
     return;
   }
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
@@ -5268,7 +5786,7 @@ function drawComboLane(lane){
   const list = D.comboEvents || [];
   if (!list.length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif';
-    ctx.fillText('阈值 ' + HIT_CAL.thr.toFixed(2), 112, lane.y + lane.h / 2);
+    ctx.fillText('阈值 ' + HIT_CAL.thr.toFixed(2), PADL + 6, lane.y + lane.h / 2);
     return;
   }
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
@@ -5285,12 +5803,12 @@ function drawComboLane(lane){
 
 function drawPoseExpLane(lane, i){
   const m = POSE_META[i];
-  laneBg(lane, m.lane || m.label);
+  laneBg(lane, m.lane || m.label, DBG.pose[i]);
   if (!D.pexp){ if (!_pexpLoading && !D.pexpFailed) ensurePoseExp(); return; }
   const list = (D.pexp && D.pexp.people) ? (D.pexp.people[m.key] || []) : [];
   if (!list.length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-    ctx.fillText('勾选 debug 里的姿态实验加载第二步数据', PADL + 4, lane.y + lane.h / 2);
+    ctx.fillText('勾选左侧方框加载第二步数据', PADL + 6, lane.y + lane.h / 2);
     return;
   }
   ensurePoseWrist();
@@ -5332,7 +5850,7 @@ function drawPoseExpLane(lane, i){
     ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif';
     ctx.textBaseline = 'middle';
     ctx.fillText('腕速峰 ' + maxS.toFixed(1) + ' · 脚点超限 ' + nBad,
-                 112, lane.y + lane.h / 2);
+                 PADL + 6, lane.y + lane.h / 2);
     return;
   }
   const cols = new Map();
@@ -5354,7 +5872,59 @@ function drawPoseExpLane(lane, i){
   }
   ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif';
   ctx.textBaseline = 'middle';
-  ctx.fillText('第二步实验', 112, lane.y + lane.h / 2);
+  ctx.fillText('第二步实验', PADL + 6, lane.y + lane.h / 2);
+}
+
+/* 脚点修正对比轨道：画每条追踪号的「脚点纵深读数 Y（米）」随时间变化。
+   4 条轨道用同一批追踪号、同一纵轴范围，只换口径，方便直接比平滑度。
+   每条轨道左侧各有自己的勾选框（DBG.fix[k]），只管「画面上画不画这一套脚点」。 */
+function drawFixLane(lane, k){
+  const m = FIX_MODES[k];
+  laneBg(lane, m.label, DBG.fix[k]);
+  if (!D.pexp){ if (!_pexpLoading && !D.pexpFailed) ensurePoseExp(); return; }
+  /* 变体：优先第一个勾选的；都没勾就用 640+320 */
+  let vi = POSE_ON.find(i => DBG.pose[i]);
+  if (vi === undefined) vi = POSE_ON[0];
+  const key = POSE_META[vi].key;
+  const fx = footFixTracks(key);
+  if (!fx){
+    ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
+    ctx.fillText('还没有追踪数据（等姿态数据加载完，或先勾选上面的 640+320）', PADL + 6, lane.y + lane.h / 2);
+    return;
+  }
+  const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
+  const top = lane.y + 2, bot = lane.y + lane.h - 1;
+  const Y0 = -2, Y1 = 16;                      /* 纵深范围（米）：球场 0~13.4，留余量 */
+  const yOf = v => bot - (Math.max(Y0, Math.min(Y1, v)) - Y0) / (Y1 - Y0) * (bot - top);
+  /* 球网位置参考线（6.7 m） */
+  ctx.strokeStyle = 'rgba(255,255,255,.10)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(PADL, yOf(6.7)); ctx.lineTo(W - PADR, yOf(6.7)); ctx.stroke();
+  let nLine = 0, nNo = 0;
+  for (const id in fx){
+    const o = fx[id];
+    const arr = o[m.k];
+    if (!arr){ nNo++; continue; }
+    ctx.strokeStyle = TRACK_COLORS[(Number(id) - 1) % TRACK_COLORS.length];
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    let started = false;
+    for (let j = 0; j < o.t.length; j++){
+      const t = o.t[j];
+      if (t < t0 || t > t1) continue;
+      const a = arr[j];
+      if (!a){ started = false; continue; }
+      const x = xOf(t), y = yOf(a[1]);
+      if (!started){ ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    nLine++;
+  }
+  ctx.fillStyle = '#8b97a6'; ctx.font = '10px "Segoe UI",sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(m.label + ' · ' + POSE_META[vi].short + ' · 纵深 Y（米）' +
+               (m.k === 'brA' && nNo ? ' · ' + nNo + ' 条轨迹无踝点' : ''),
+               PADL + 6, lane.y + lane.h / 2);
 }
 
 /* 轨道离屏缓存：播放时只有播放头在动，轨道内容不变。
@@ -5396,12 +5966,12 @@ function laneCached(key, lane, sig, fn){
 }
 
 function drawGroundLane(lane, label, list, color){
-  laneBg(lane, label);
+  laneBg(lane, label, DBG.diff);
   list = list || [];
   const t0 = D.view0 - 0.3, t1 = D.view0 + D.span + 0.3;
   if (!list.length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-    ctx.fillText('开始机标扫描后显示', PADL + 4, lane.y + lane.h / 2);
+    ctx.fillText('开始机标扫描后显示', PADL + 6, lane.y + lane.h / 2);
     return;
   }
   const top = lane.y + 2, bot = lane.y + lane.h;
@@ -5430,7 +6000,7 @@ function drawGroundLane(lane, label, list, color){
 
 function drawSpecLane(lane){
   ctx.fillStyle = '#8b97a6'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
-  ctx.fillText('声音频谱', 4, lane.y + lane.h / 2);
+  ctx.fillText('声音频谱', LABX, lane.y + lane.h / 2);
   ctx.fillStyle = 'rgba(255,255,255,.04)';
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   if (!D.specImg || !(D.specDur > 0)) return;
@@ -5530,11 +6100,17 @@ function draw(){
   for (const lane of G.px){
     const i = lane.idx;
     laneCached('px' + i, lane,
-      [i, D.view0, D.span, D.duration, D.pexp, D.pexpWrist, D.vtracks],
+      [i, D.view0, D.span, D.duration, D.pexp, D.pexpWrist, D.vtracks, DBG.pose[i]],
       () => drawPoseExpLane(lane, i));
   }
+  for (const lane of (G.fix || [])){
+    const k = lane.k;
+    laneCached('fix' + k, lane,
+      [k, D.view0, D.span, D.duration, D.pexp, D.vtracks, D.vfix, DBG.fix[k], DBG.fix.join(), DBG.pose],
+      () => drawFixLane(lane, k));
+  }
   laneCached('gdiff', G.gdiff,
-    [D.view0, D.span, D.duration, D.gdiff, (D.gdiff || []).length],
+    [D.view0, D.span, D.duration, D.gdiff, (D.gdiff || []).length, DBG.diff],
     () => drawGroundLane(G.gdiff, '地面活动（帧差）', D.gdiff, '#3b82f6'));
   laneCached('spec', G.spec,
     [D.view0, D.span, D.duration, D.specImg, D.specDur], () => drawSpecLane(G.spec));
@@ -5598,16 +6174,35 @@ function draw(){
   }
 }
 
+/* 轨道名这一栏（x < PADL）里的勾选框：点它就是切换该叠加层。
+   返回命中的 {kind, idx}；没命中返回 null。 */
+function laneToggleAt(y){
+  const G = geom();
+  const inLane = ln => ln && y >= ln.y - 3 && y <= ln.y + ln.h + 3;
+  for (const lane of G.px) if (inLane(lane)) return {kind: 'pose', idx: lane.idx};
+  /* 4 条修正轨道各有自己的勾选框：点哪条就切哪条 */
+  for (const lane of (G.fix || [])) if (inLane(lane)) return {kind: 'fix', idx: lane.k};
+  if (inLane(G.gdiff)) return {kind: 'diff', idx: -1};
+  return null;
+}
+
 cv.addEventListener('pointerdown', e => {
-  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
-  if (x < PADL) return;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (x < PADL){                            // 轨道名这一栏：只在勾选框轨道上生效
+    if (e.button === 0){
+      const tg = laneToggleAt(y);
+      if (tg){ toggleDbg(tg.kind, tg.idx); e.preventDefault(); }
+    }
+    return;
+  }
   if (e.button === 2) return;              // 右键在 contextmenu 里单独处理
   dragging = true; dragX = e.clientX; dragV0 = D.view0;
   cv.setPointerCapture(e.pointerId);
 });
 cv.addEventListener('pointermove', e => {
-  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   hoverX = x;
+  cv.style.cursor = (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
@@ -5652,7 +6247,7 @@ cv.addEventListener('contextmenu', e => {
   }
   openManMenu(tOf(x), x, e.clientX, e.clientY);
 });
-cv.addEventListener('pointerleave', () => { hoverX = null; draw(); });
+cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; draw(); });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   if (!D.path) return;
