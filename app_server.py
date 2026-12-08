@@ -412,10 +412,11 @@ def normalize_court(c):
     out = {'lines': lines}
     if isinstance(c, dict):
         try:
-            npx = float(c.get('net_px'))
+            # 网高像素：服务端字段叫 net_px；前端对象里叫 netPx（tracksPayload 原样回传这个键）
+            npx = float(c['net_px'] if c.get('net_px') is not None else c.get('netPx'))
             if npx > 0:
                 out['net_px'] = npx
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, KeyError):
             pass
     return out
 
@@ -435,7 +436,10 @@ MULTI_H = 1920
 def normalize_tracks(st, path):
     """规范化 st['tracks']；旧项目没有 tracks 时用 st['court'] 迁移成第 1 轨的一条标定。
 
-    第一轨的 courts[0] 会回写到 st['court']，因为机标 / 脚点 / 显示仍然只认那一条单应。
+    第一轨可以有**多条**场地标定（相机中途动过 / 由副轨继承来的）。其中 courts[0]
+    （时间最早那条）会回写到 st['court']，因为**机标 / 脚点只认这一条单应**；
+    其余标定对机标无效，只对按时间取生效标定的代码有用（画面裁剪、标定层显示等，
+    见 court_at() 与前端 courtOfTrackAt()）。2026-12-08 晚用户明确：多条一律保留，不许截断。
     """
     main = os.path.abspath(path)
     raw = st.get('tracks')
@@ -480,9 +484,9 @@ def normalize_tracks(st, path):
                     muted=False, aud=True, dur=0.0, w=0, h=0, courts=courts)]
     out[0]['path'] = main
     out[0]['name'] = out[0]['name'] or os.path.basename(main)
-    # 主轨只能有一条场地标定（用户明确要求：现在禁止多机位，以后再做）
-    if len(out[0]['courts']) > 1:
-        out[0]['courts'] = out[0]['courts'][:1]
+    # 主轨的多条标定一律保留（2026-12-08 晚用户改口：删第一轨时第二轨带过来的标定
+    # 全部留着，不再只留第一条）。下面回写的 st['court'] 是「机标唯一认的那条」= 最早一条；
+    # 其余几条只影响画面裁剪 / 显示，机标不看它们。
     if out[0]['courts']:
         st['court'] = out[0]['courts'][0]['court']
     st['tracks'] = out
@@ -3827,6 +3831,8 @@ class Handler(BaseHTTPRequestHandler):
 
         时间基：标注存的是**时间轴时间**，跟「谁当主视频」无关，所以人标一个字不用动，
         搬过去就直接落在原处（前提是两机位已经按声音对齐过，否则本来就错位）。
+        场地标定：第二轨有几条就搬几条（2026-12-08 晚用户要求，不许只留第一条）；
+        其中最早那条进 st['court'] 供机标使用，其余仍留在 tracks[].courts 里给裁剪/显示用。
         """
         old = self._b_path(b)
         try:
@@ -3865,6 +3871,7 @@ class Handler(BaseHTTPRequestHandler):
             st_new['tracks'] = rest
             st_new['_timebase'] = TIMEBASE
             st_new['ui'] = st_old.get('ui') or st_new.get('ui') or {}
+            # 机标只认最早那条单应；rest[0]['courts'] 里其余几条原样留在轨道上
             st_new['court'] = ((rest[0].get('courts') or [{}])[0].get('court')
                                if (rest[0].get('courts') or []) else None)
             st_new['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')

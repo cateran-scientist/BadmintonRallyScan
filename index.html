@@ -684,7 +684,8 @@ const D = {
   preservePitch: true,       // 播放控件「保音高」勾选状态
   slowAudioReady: false, slowAudioBuilding: false,   // 0.25× 保音高慢放音频
   slowVariant: 'crisp',      // 慢放音色（rubberband 参数）：crisp/mixed/smooth/long
-  /* 多视频轨道：tracks[0] 恒为主视频（不可删、只有一条场地标定，2026-12-08 定）。
+  /* 多视频轨道：tracks[0] 恒为主视频（可删：删掉由第二轨继承）。每条轨道都能有多条
+     场地标定；机标只认主轨第一条（courts[0]），其余只影响裁剪 / 显示。
      offset = 该视频自己的 0:00 落在时间轴上的位置（秒，可负）。 */
   tracks: [], tdrag: null, trackCell: [], courtPick: null, courtTrack: 0, ph: null, thumbTick: 0,
   courtMove: null,           // 「移动球场标定」：{i, k, x}，等鼠标点左右落点（改生效时间）
@@ -1673,7 +1674,10 @@ function normCourt(c){
     used.add(e.name);
     lines.push(e);
   }
-  const npx = c && isFinite(Number(c.net_px)) && Number(c.net_px) > 0 ? Number(c.net_px) : null;
+  /* 网高像素：服务端存 net_px，前端对象里叫 netPx（老代码只认 net_px → 每次 setTracks
+     重新 normCourt 都会把它读成 null，刷新一次就把自动检测的网高丢了）。两个键都认。 */
+  const npxRaw = c ? (c.net_px != null ? c.net_px : c.netPx) : null;
+  const npx = npxRaw != null && isFinite(Number(npxRaw)) && Number(npxRaw) > 0 ? Number(npxRaw) : null;
   return {lines, netPx: npx};
 }
 /* 画在画面上的名字：自定义线用 name，内建线用类别名 */
@@ -4132,6 +4136,8 @@ function courtInfoText(){
 }
 function postCourtState(data){
   if (!D.path) return;
+  /* `court` 是老字段：机标 / 脚点只认这一条单应，恒取主轨**最早**那条标定（courts 按 t 升序）。
+     主轨其余标定只进 tracks，给裁剪 / 显示用，不参与机标。 */
   const mc = (D.tracks[0] && D.tracks[0].courts[0]) ? D.tracks[0].courts[0].court : data;
   // 一次请求同时写 court（老字段，机标/脚点只认它）和 tracks，避免两次请求互相盖回
   fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -4240,7 +4246,18 @@ function courtSave(){
   invalidateGroundCache();            /* 标定变了：追踪/脚点缓存作废 */
   postCourtState(data);               // 立刻写盘（不等 saveCourtSoon 的防抖）
   applyLayout(); draw();
-  toast('场地标定已保存 @ ' + fmt(at), 2600);
+  /* 主轨第 2 条之后的标定不参与机标（机标只认 courts[0]，即最早那条）——保存时说清楚 */
+  let msg = '场地标定已保存 @ ' + fmt(at);
+  let ms = 2600;
+  if (d.i === 0 && tr && tr.courts.length > 1 && D.courtPick && D.courtPick.k > 0){
+    msg += '  ·  注意：这条不参与机标（机标只认第 1 条 ' + fmt(tr.courts[0].t) +
+           '），只影响画面裁剪 / 显示';
+    ms = 8000;
+  } else if (d.i === 0 && tr && tr.courts.length > 1 && D.courtPick && D.courtPick.k === 0){
+    msg += '  ·  这是最早的一条：机标用的就是它';
+    ms = 6000;
+  }
+  toast(msg, ms);
 }
 /* 取消：丢掉草稿；改已有标定时把 D.tracks 里的值恢复原样（其实从没被改过） */
 function courtCancel(silent){
@@ -6230,7 +6247,7 @@ function openManMenu(t, x, clientX, clientY){
   menu.style.left = Math.min(clientX, window.innerWidth - rect.width - 8) + 'px';
   menu.style.top = Math.min(clientY, window.innerHeight - rect.height - 8) + 'px';
 }
-/* 视频轨道菜单：新增 / 编辑 / 删除场地标线（每轨可多段，主轨只能一条） */
+/* 视频轨道菜单：新增 / 编辑 / 删除场地标线（每轨可多段，含主轨） */
 /* 旗子命中：旗面 16 px 宽、从 c.t 对应的 x 往右长，所以判定按「旗面中心」算。
    大图标看着大，可点区域必须跟着放大，否则右半边点不到。 */
 const FLAG_HIT = 11;
@@ -6279,6 +6296,15 @@ function openTrackMenu(i, x, localT, clientX, clientY){
   menu.appendChild(head);
   if (near >= 0){
     const c = tr.courts[near];
+    // 主轨有多条标定时说明哪条才是机标用的：机标恒认 courts[0]（最早那条）
+    if (i === 0 && tr.courts.length > 1){
+      const tip = document.createElement('div');
+      tip.className = 'head';
+      tip.textContent = near === 0
+        ? '★ 这条就是机标用的那条'
+        : '机标不认这条（用第 1 条 ' + fmt(tr.courts[0].t) + '）· 只影响裁剪 / 显示';
+      menu.appendChild(tip);
+    }
     const ed = document.createElement('div');
     ed.textContent = '编辑场地标线 · ' + fmt(c.t);
     ed.onclick = ev => {
@@ -6310,6 +6336,8 @@ function openTrackMenu(i, x, localT, clientX, clientY){
   }
   const add = document.createElement('div');
   add.textContent = '新增场地标线 · ' + fmt(localT);
+  if (i === 0 && (tr.courts || []).length)
+    add.textContent += '（只影响裁剪 / 显示，机标仍用第 1 条）';
   add.onclick = ev => {
     ev.stopPropagation(); menu.style.display = 'none';
     addCourtAt(i, localT);
@@ -6470,7 +6498,9 @@ async function copyText(t){
 /* ================= 多视频轨道（同机多机位） =================
    时间轴时间是「项目时间」，与任何一条视频都不绑定；每条轨道有自己的 offset。
    内部所有标注时间仍然存「第一视频本地时间」，显示/换算时统一 + OFF0。
-   tracks[0] 恒为主视频：不可删、只有一条场地标定（2026-12-08 用户定的限制）。 */
+   tracks[0] 恒为主视频（可删：删掉由第二轨顺位继承，2026-12-08 晚）。
+   场地标定每轨都可以有多条；但**机标只认主轨第一条（courts[0]）**，
+   其余只对画面裁剪 / 标定层显示生效（按时间取 courtOfTrackAt）。 */
 const OFF0 = () => (D.tracks && D.tracks[0] ? (+D.tracks[0].offset || 0) : 0);
 /* ★ 2026-12-08：标注时间基统一为「时间轴时间」。
    下面两个函数只在「视频本地时间 ↔ 时间轴时间」的边界上用：
@@ -6773,7 +6803,9 @@ function normTrackIn(t, i, main){
   const cs = Array.isArray(t.courts) ? t.courts.slice(0, 20) : [];
   tr.courts = cs.map(c => ({t: Math.max(0, +c.t || 0), court: normCourt(c.court)}))
                  .sort((a, b) => a.t - b.t);
-  if (i === 0 && tr.courts.length > 1) tr.courts = tr.courts.slice(0, 1);
+  /* ★ 主轨也允许多条标定（2026-12-08 晚用户改口：从副轨继承来的不许丢）。
+     机标的单应在服务端 st['court']，恒等于 courts[0]（最早那条）——前端别在这里截断，
+     否则 applyOpen 之后一 saveTracksSoon 就把继承来的标定从状态里抹掉了。 */
   return tr;
 }
 function setTracks(list, j){
@@ -7642,14 +7674,16 @@ async function trackRemove(i){
   const nxt = D.tracks[1];
   const offGap = (+nxt.offset || 0) - (+tr.offset || 0);
   const nCs = (nxt.courts || []).length;
+  const cs0 = (nxt.courts || []).slice().sort((a, b) => a.t - b.t)[0] || null;
   if (!confirm('删除第一视频轨道「' + tr.name + '」？\n\n' +
       '第二轨「' + nxt.name + '」会接替成为新的第一视频，两个视频文件都不会删。\n\n' +
       '· 人标（回合 / 击球 / 球落 / 脚步 / 人标事件）存的是「时间轴时间」，原样保留；\n' +
       '· 机标（自动击球 / 自动回合 / 扫描进度）属于这条视频自己，不跟过去 —— 新第一视频要重新机标；\n' +
       '· 两条轨道起点相差 ' + (offGap >= 0 ? '+ ' : '− ') + fmt(Math.abs(offGap)) +
         '，没对齐过的话人标就会整体偏这么多（可先用副轨左边的「对齐」图标对齐）。' +
-      (nCs > 1 ? '\n\n注意：第二轨有 ' + nCs + ' 个场地标定，接替后只保留第一个（第一轨只允许一条标定，' +
-        '这是你之前定下的规则），其余 ' + (nCs - 1) + ' 个会丢掉。' : ''))) return;
+      (nCs ? '\n· 场地标定：' + nCs + ' 个全部搬过来，一个都不丢' +
+        (nCs > 1 ? '。不过机标只认第一个（' + fmt(cs0.t) + '），其余 ' + (nCs - 1) +
+          ' 个对机标无效，只影响画面裁剪 / 显示' : '') + '。' : ''))) return;
   toast('正在把「' + nxt.name + '」换成第一视频…', 8000);
   const ph0 = phNow();                   // 播放头是时间轴时间，换主视频不该让它动
   let j, res;
@@ -7725,9 +7759,13 @@ function useCourtPick(i, k){
 function addCourtAt(i, localT){
   const tr = D.tracks[i];
   if (!tr) return;
+  /* 主轨也允许多段标定（2026-12-08 晚用户改口：继承来的不许丢，所以也不能只给副轨开这个口子）。
+     但**机标只认 courts[0]（最早那条）**，新加的只对画面裁剪 / 显示生效 —— 先说清楚，
+     免得以为加完机标就跟着改了。 */
   if (i === 0 && (tr.courts || []).length >= 1){
-    toast('第一轨只允许一条场地标定（多机位以后再支持）', 5000);
-    return;
+    const c0 = tr.courts[0];
+    toast('机标只认第一轨「最早」那条标定（现在是 ' + fmt(c0.t) + '），其余标定只影响画面裁剪 / ' +
+          '显示。新加的这条如果比 ' + fmt(c0.t) + ' 更晚，机标不会改认；比它更早才会顶上去', 9000);
   }
   // 新增也走满窗编辑器：选好种子标定（默认取同轨时间最近的一条），保存时才写入
   beginCourtEdit(i, -1, Math.max(0, +localT.toFixed(2)), true);
