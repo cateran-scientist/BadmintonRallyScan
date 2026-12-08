@@ -312,9 +312,16 @@ SAVE_LOCK = threading.Lock()
 STATE = {}
 # 球场标定：每条线两端 + 类别。前端可拖动端点/线身，右键改类别。
 # 类别：left/right=左右边线，near/far=近端/远端底线，net=球网地面投影，
-#       center_line=中线（纵向，连接近端/远端底线中点，仅参考），service_far=远端发球底线（仅参考）。
-COURT_TYPES = ('left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r',
-               'center_line', 'service_far')
+#       net_band=网带，post_l/post_r=左右立柱（net~post 这四线构成网面平面）。
+COURT_TYPES = ('left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r')
+# 内建标线的显示名。前端把线名当显示用、type 当几何身份：
+#   · 内建线可以改名（name 字段），但内建名本身是保留字，自定义线不许占用；
+#   · 用户自己加的参考线 type='extra'，只有名字、不参与单应/分区计算。
+COURT_TYPE_NAMES = {'left': '左边线', 'right': '右边线', 'near': '近端底线', 'far': '远端底线',
+                    'net': '球网投影', 'net_band': '网带', 'post_l': '左立柱', 'post_r': '右立柱'}
+COURT_BUILTIN_NAMES = tuple(COURT_TYPE_NAMES[t] for t in COURT_TYPES)
+COURT_EXTRA_TYPE = 'extra'
+COURT_NAME_MAX = 14
 COURT_DEFAULT = {
     'lines': [
         {'p1': [0.108, 0.675], 'p2': [0.905, 0.765], 'type': 'net'},
@@ -340,18 +347,18 @@ def _norm_pt(v):
 
 
 def normalize_court(c):
-    lines = []
-    if isinstance(c, dict) and isinstance(c.get('lines'), list):
+    raw_lines = []
+    had_list = isinstance(c, dict) and isinstance(c.get('lines'), list)
+    if had_list:
         for ln in c['lines'][:40]:
             if not isinstance(ln, dict):
                 continue
             p1, p2 = _norm_pt(ln.get('p1')), _norm_pt(ln.get('p2'))
             if not p1 or not p2:
                 continue
-            typ = ln.get('type')
-            if typ not in COURT_TYPES:
-                continue
-            lines.append({'p1': p1, 'p2': p2, 'type': typ})
+            name = ln.get('name')
+            name = name.strip()[:COURT_NAME_MAX] if isinstance(name, str) else ''
+            raw_lines.append({'p1': p1, 'p2': p2, 'type': ln.get('type'), 'name': name})
     elif isinstance(c, dict) and 'net_l' in c:
         # 旧版 6 点标定 → 线
         old = {k: _norm_pt(c.get(k)) for k in
@@ -362,18 +369,40 @@ def normalize_court(c):
             ('far', 'left_far', 'right_far')]
         for typ, a, b in conv:
             if old.get(a) and old.get(b):
-                lines.append({'p1': old[a], 'p2': old[b], 'type': typ})
-    # 去重并按固定顺序补齐 5 条线
-    uniq = {}
-    for l in lines:
-        if l['type'] not in uniq:
-            uniq[l['type']] = l
-    for d in COURT_DEFAULT['lines']:
-        if d['type'] not in uniq:
-            uniq[d['type']] = {'p1': list(d['p1']), 'p2': list(d['p2']), 'type': d['type']}
-    order = ('net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far',
-             'center_line', 'service_far')
-    lines = [uniq[t] for t in order if t in uniq]
+                raw_lines.append({'p1': old[a], 'p2': old[b], 'type': typ, 'name': ''})
+    # 内建线：同一类别只留最长的一条；自定义线：必须有名字、且不与内建名/其它线重名。
+    # ★ 用户删掉的内建线不再自动补回来（2026-12-08：右键菜单可以删线了）。
+    best, extras = {}, []
+    for ln in raw_lines:
+        typ = ln['type']
+        if typ in COURT_TYPES:
+            d = (ln['p2'][0] - ln['p1'][0]) ** 2 + (ln['p2'][1] - ln['p1'][1]) ** 2
+            if typ not in best or d > best[typ][0]:
+                best[typ] = (d, ln['p1'], ln['p2'], ln['name'])
+        elif ln['name']:
+            extras.append(ln)
+    used = set(COURT_BUILTIN_NAMES)
+    lines = []
+    for t in ('net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far'):
+        if t not in best:
+            continue
+        _d, p1, p2, name = best[t]
+        item = {'p1': p1, 'p2': p2, 'type': t}
+        if name and name != COURT_TYPE_NAMES.get(t) and name not in used:
+            item['name'] = name
+            used.add(name)
+        lines.append(item)
+    for e in extras:
+        if e['name'] in used:
+            continue
+        used.add(e['name'])
+        lines.append({'p1': e['p1'], 'p2': e['p2'],
+                      'type': COURT_EXTRA_TYPE, 'name': e['name']})
+    if not lines and not raw_lines and not had_list:
+        # 完全没有标定（新项目 / 老状态迁移）：给一套默认线当起点。
+        # ★ 显式传了 lines:[] （用户把线全删了）就尊重删除，不补回来。
+        lines = [{'p1': list(d['p1']), 'p2': list(d['p2']), 'type': d['type']}
+                 for d in COURT_DEFAULT['lines']]
     out = {'lines': lines}
     if isinstance(c, dict):
         try:

@@ -3413,7 +3413,8 @@ function courtPanes(){
     if (!c || !c.el || !c.box) continue;
     if (c.el.style.display === 'none' || !(c.el.videoWidth > 0)) continue;
     const tr = D.tracks[i];
-    const court = courtOfTrackAt(tr, tt - (+tr.offset || 0)) || (i === 0 ? courtData : null);
+    const court = courtOfTrackAt(tr, tt - (+tr.offset || 0)) ||
+                  (i === (D.courtTrack || 0) ? courtData : null);
     if (!court) continue;                // 这条轨道还没标定过：没线可画
     out.push({i, el: c.el, box: c.box, court, active: i === (D.courtTrack || 0)});
   }
@@ -3439,8 +3440,10 @@ function roiLayout(){
   roiCv.style.width = s.width + 'px';
   roiCv.style.height = s.height + 'px';
   const dpr = window.devicePixelRatio || 1;
-  roiCv.width = Math.max(1, Math.round(s.width * dpr));
-  roiCv.height = Math.max(1, Math.round(s.height * dpr));
+  // 尺寸没变就别重设（每 200 ms 重排一次，重设 canvas 宽高会整块重分配）
+  const bw = Math.max(1, Math.round(s.width * dpr));
+  const bh = Math.max(1, Math.round(s.height * dpr));
+  if (roiCv.width !== bw || roiCv.height !== bh){ roiCv.width = bw; roiCv.height = bh; }
   roiCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   roiDraw(panes);
   drawDbgOverlay();
