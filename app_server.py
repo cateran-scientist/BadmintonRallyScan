@@ -322,6 +322,10 @@ COURT_TYPE_NAMES = {'left': '左边线', 'right': '右边线', 'near': '近端�
 COURT_BUILTIN_NAMES = tuple(COURT_TYPE_NAMES[t] for t in COURT_TYPES)
 COURT_EXTRA_TYPE = 'extra'
 COURT_NAME_MAX = 14
+# ★ 已下线的内建参考线（2026-12-08 用户要求去掉「远端发球底线 / 近端发球底线」）。
+#   旧页面（没刷新过）或旧状态文件里可能还带着这两条，一律丢弃，不许再落盘。
+COURT_RETIRED = ('service_near', 'service_far')
+COURT_RETIRED_NAMES = ('近端发球底线', '远端发球底线')
 COURT_DEFAULT = {
     'lines': [
         {'p1': [0.108, 0.675], 'p2': [0.905, 0.765], 'type': 'net'},
@@ -375,6 +379,8 @@ def normalize_court(c):
     best, extras = {}, []
     for ln in raw_lines:
         typ = ln['type']
+        if typ in COURT_RETIRED or ln['name'] in COURT_RETIRED_NAMES:
+            continue                      # 已下线的发球底线：丢弃（含旧页面回写）
         if typ in COURT_TYPES:
             d = (ln['p2'][0] - ln['p1'][0]) ** 2 + (ln['p2'][1] - ln['p1'][1]) ** 2
             if typ not in best or d > best[typ][0]:

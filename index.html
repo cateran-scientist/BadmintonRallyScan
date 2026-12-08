@@ -1504,6 +1504,10 @@ const COURT_TYPE_NAMES = {left: '左边线', right: '右边线', near: '近端�
    内建标线的名字（左边线…右立柱）是保留字：自定义线不许跟它们重名，
    改内建线的名字也不许撞上它们（见 courtNameTaken）。 */
 const COURT_EXTRA_TYPE = 'extra';
+/* ★ 已下线的内建参考线（2026-12-08 用户要求去掉「远端发球底线 / 近端发球底线」）：
+   旧页面/旧状态里可能还带着，normCourt 一律丢掉，免得又被画出来。 */
+const COURT_RETIRED = ['service_near', 'service_far'];
+const COURT_RETIRED_NAMES = ['近端发球底线', '远端发球底线'];
 const COURT_BUILTIN_NAMES = COURT_TYPES.map(t => COURT_TYPE_NAMES[t]);
 const COURT_COLORS = {left: 'rgba(255,70,70,.96)', right: 'rgba(255,70,70,.96)',
   near: 'rgba(255,70,70,.96)', far: 'rgba(255,70,70,.96)',
@@ -1573,6 +1577,8 @@ function normCourt(c){
     if (!ln || typeof ln !== 'object') continue;
     const p1 = normPt(ln.p1), p2 = normPt(ln.p2);
     if (!p1 || !p2) continue;
+    if (COURT_RETIRED.includes(ln.type) ||
+        COURT_RETIRED_NAMES.includes(String(ln.name || '').trim())) continue;  // 已下线的发球底线
     const cp = clipSegNorm(p1, p2);
     if (!cp) continue;
     const [q1, q2] = cp;
