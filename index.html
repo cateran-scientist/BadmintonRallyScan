@@ -7270,21 +7270,26 @@ function drawEyeIcon(x, yTop, on, hot){
   }
   ctx.restore();
 }
-/* 「对齐」：原来是「两侧朝内的箭头夹一条竖线」，看着像左右移动/收窄 → 换掉。
-   现在画的是声音波形（这个功能就是「用它开头 10 秒的声音，去第一轨找最像的位置」），
-   全是竖条、没有横向箭头，不会再被读成「左右挪」。
-   （试过「中央对齐轴 + 两条横线」和「磁铁」，在 12 px 高下分别糊成「干」和「拱门」，弃用） */
+/* 「对齐」：2026-12-08 晚按用户给的参考图重画 —— 上下两条淡横线 + 左侧实心左向三角 + 右侧两条亮横线
+   （Word 排版类图标的样子）。之前那版「两侧朝内的箭头夹竖线」会被读成左右移动，已弃用；
+   中间还试过「三根竖条的声音波形」（读成频谱）和「磁铁 / 中央对齐轴」（12 px 下糊成拱门和「干」字）。 */
 function drawAlignIcon(x, yTop, hot, busy){
   const cy = yTop + ALN_H / 2;
-  const col = busy ? '#4b6a5b' : (hot ? '#b0f2d2' : '#7fd3a8');
+  const hi = busy ? '#4b6a5b' : (hot ? '#b0f2d2' : '#7fd3a8');
+  const lo = busy ? 'rgba(75,106,91,.55)' : (hot ? 'rgba(176,242,210,.45)' : 'rgba(127,211,168,.45)');
+  const th = 1.5;
+  const bar = (x0, yy, x1, col) => { ctx.fillStyle = col; ctx.fillRect(x0, yy - th / 2, x1 - x0, th); };
   ctx.save();
-  ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
-  const bars = [[x + 2.8, 6.5], [x + 6.8, 11.5], [x + 10.8, 8]];
-  for (const b of bars){
-    ctx.beginPath();
-    ctx.moveTo(b[0], cy - b[1] / 2); ctx.lineTo(b[0], cy + b[1] / 2);
-    ctx.stroke();
-  }
+  bar(x + .8, yTop + 1.35, x + 13, lo);              // 上
+  bar(x + .8, yTop + ALN_H - 1.35, x + 13, lo);      // 下
+  bar(x + 5.9, cy - 2.15, x + 13, hi);               // 中上
+  bar(x + 5.9, cy + 2.15, x + 13, hi);               // 中下
+  ctx.fillStyle = hi;                                // 左侧实心左向三角
+  ctx.beginPath();
+  ctx.moveTo(x + 1.1, cy);
+  ctx.lineTo(x + 4.7, cy - 2.6);
+  ctx.lineTo(x + 4.7, cy + 2.6);
+  ctx.closePath(); ctx.fill();
   ctx.restore();
 }
 /* 「删轨」：原来是「−」，容易被读成缩小/折叠 → 换成垃圾桶。
@@ -9153,10 +9158,10 @@ function applyUI(ui, t){
   const cu = ui.cur;
   if (cu && Array.isArray(cu.list) && cu.list.length){
     const keys = new Set(listSorted().map(rallyKey));
-    const list = cu.list.map(g => ({
-      start: +g[0], end: +g[1], duration: +((+g[1]) - (+g[0])).toFixed(2),
-      _whole: +g[2] === 1 ? 1 : 0
-    })).filter(g => isFinite(g.start) && isFinite(g.end) && g.end > g.start &&
+    const list = cu.list.map(g => (+g[2] === 1
+      ? {start: mainLo(), end: mainHi(), duration: D.duration || 0, _whole: 1}
+      : {start: +g[0], end: +g[1], duration: +((+g[1]) - (+g[0])).toFixed(2), _whole: 0}
+    )).filter(g => isFinite(g.start) && isFinite(g.end) && g.end > g.start &&
                     (g._whole || keys.has(rallyKey(g))));
     if (list.length){
       D.curKind = list.length === 1 && isWholeItem(list[0]) ? 'whole'
