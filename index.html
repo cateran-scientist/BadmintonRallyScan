@@ -642,7 +642,8 @@ const D = {
      curKind：'whole' 整片 / 'time' 按回合播放且进度看播放条 / 'list' 列表播放且进度看条目竖线 */
   curList: null, curI: -1, curKind: 'time',
   seen: {seg: 0, hit: 0, mot: 0},
-  hits: [], motion: [],      // 检测过程中回传的击球声/运动量曲线
+  tlHold: false,             // 拖主轨后重载信号期间：禁止 gateAutoRounds 重算回合
+  hits: [], motion: [],      // 检测过程中回传的击球声/运动量曲线（时间轴时间）
   vscore: [], vevents: [],   // 「击球画」：机标扫描实时算出的挥拍速度曲线与画面峰
   ahitsS: [],                // 机标击球（声音）原始 [时间, 强度]；信心与合并轨都从这里算
   ahitsConf: [], veventsConf: [], comboEvents: [],   // 带信心的竖线：[时间, 0~1]
@@ -5789,7 +5790,7 @@ function updateProgress(){
       ? (D.det.paused ? '已暂停 ' : (D.det.other ? '别的视频机标中 '
           : (D.det.pass_i > 0 ? '补下一段 ' : '检测中 ')))
       : '已结束 ') +
-    Math.round(cov * 100) + '% · 已处理 ' + fmt(D.det.processed) +
+    Math.round(cov * 100) + '% · 已处理 ' + fmt(TL(D.det.processed)) +
     ' · ' + D.auto.length + ' 个回合';
   $('scan').querySelector('i').style.width = (cov * 100).toFixed(1) + '%';
 }
@@ -8830,41 +8831,6 @@ setRate(D.rate);
 renderList();
 
 /* ---------- 位置记忆 ---------- */
-/* TEMP-DIAG: 临时诊断（?diag=1 时显示 D 的关键量），验证完删除 */
-if (location.search.indexOf('diag') >= 0){
-  const d = document.createElement('div');
-  d.id = '__diag';
-  d.style.cssText = 'position:fixed;left:0;bottom:0;z-index:99999;background:#000;color:#0f0;' +
-                    'font:11px monospace;padding:3px 6px;white-space:pre;opacity:.9';
-  document.body.appendChild(d);
-  setInterval(() => {
-    const r = tlRange();
-    d.textContent = 'span=' + D.span.toFixed(1) + ' view0=' + D.view0.toFixed(1) +
-      ' OFF0=' + OFF0().toFixed(2) + ' dur=' + (D.duration || 0).toFixed(2) +
-      ' tlRange=[' + r[0].toFixed(1) + ',' + r[1].toFixed(1) + ']' +
-      ' spanFull=' + D.spanFull + ' tracks=' + (D.tracks || []).length +
-      ' manual=' + (D.manual || []).length + ' auto=' + (D.auto || []).length +
-      ' ph=' + phNow().toFixed(2) + ' vt=' + (video.currentTime || 0).toFixed(2) +
-      ' t0=' + ((D.manual[0] || [])[0] || '-') + ' a0=' + ((D.auto[0] || {}).start || '-');
-  }, 400);
-  // 把视图固定到人标开头，便于核对「视频内容 / 标注 / 缩略图」是否同一时刻
-  setTimeout(() => {
-    const at = +(new URLSearchParams(location.search).get('at') || 17.11);
-    D.span = +(new URLSearchParams(location.search).get('span') || 40);
-    D.view0 = Math.max(0, at - D.span * 0.3);
-    D.spanFull = false;
-    seekProject(at);
-    draw();
-    const drag = +(new URLSearchParams(location.search).get('drag') || 0);
-    if (drag){
-      // 模拟拖动主轨：标注应保持不动，视频画面应跟着移动
-      D.tracks[0].offset = drag;
-      refreshTLData();
-      seekProject(D.ph);
-      draw();
-    }
-  }, 2500);
-}
 function saveSoon(force){
   const now = Date.now();
   if (!force && now - D.lastSave < 2500) return;

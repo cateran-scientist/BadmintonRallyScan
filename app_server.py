@@ -872,6 +872,326 @@ def key_of(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+# ---------------- 时间基（2026-12-08 统一为「时间轴时间」） ----------------
+# state / 项目文件里的**标注时间**一律是时间轴时间（= 项目时间），不再是第一视频
+# 本地时间。视频内容（缩略图 / 频谱 / 姿态 / 场地标定）仍按各轨自己的本地时间。
+# 机标作业内部仍在视频本地时间上跑（要跟解码对齐），只在读写 state 的边界换算。
+TIMEBASE = 'timeline'
+# 时间字段分类（迁移与机标发布共用）
+TL_SCALAR = ('time', 'detectedUntil')
+TL_NUMS = ('hits', 'neg_hits', 'hits_audible', 'landings', 'vhit_manual',
+           'shoe_cont', 'shoe_burst', 'footstep',
+           'auto_lands', 'auto_shoe_cont', 'auto_shoe_burst', 'auto_footstep')
+TL_RANGES = ('manual', 'coverage', 'coverage_motion', 'coverage_seg')
+TL_HITSCORE = ('auto_hits',)          # [[t, score], ...]
+TL_EVENTS = ('man_events',)           # [{'t': ...}, ...]
+TL_SPANS = ('auto',)                  # [{'start','end','duration',...}, ...]
+
+
+def tl_off(path):
+    """主视频（第一轨）在时间轴上的偏移：时间轴时间 = 该视频本地时间 + 它。"""
+    if not path:
+        return 0.0
+    st = get_state(path)
+    trs = st.get('tracks') or []
+    if not trs:
+        return 0.0
+    try:
+        return float(trs[0].get('offset') or 0.0)
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def shift_timeline(st, off):
+    """把 st 里的标注时间整体平移 off 秒（就地）。用于老数据（第一视频时间）升级。
+
+    off = 主轨 offset；平移后即「时间轴时间」。off == 0 时是恒等操作。
+    """
+    if not off:
+        return 0
+    n = 0
+
+    def bump(x):
+        return round(float(x) + off, 3)
+
+    for k in TL_SCALAR:
+        v = st.get(k)
+        if isinstance(v, (int, float)):
+            st[k] = bump(v)
+            n += 1
+    for k in TL_NUMS:
+        arr = st.get(k)
+        if isinstance(arr, list):
+            out = []
+            for x in arr:
+                try:
+                    out.append(bump(x))
+                except (TypeError, ValueError):
+                    continue
+            st[k] = out
+            n += len(out)
+    for k in TL_RANGES:
+        arr = st.get(k)
+        if isinstance(arr, list):
+            out = []
+            for r in arr:
+                try:
+                    out.append([bump(r[0]), bump(r[1])])
+                except (TypeError, ValueError, IndexError):
+                    continue
+            st[k] = out
+            n += len(out)
+    for k in TL_HITSCORE:
+        arr = st.get(k)
+        if isinstance(arr, list):
+            out = []
+            for r in arr:
+                try:
+                    out.append([bump(r[0])] + list(r[1:]))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            st[k] = out
+            n += len(out)
+    for k in TL_EVENTS:
+        arr = st.get(k)
+        if isinstance(arr, list):
+            out = []
+            for e in arr:
+                if isinstance(e, dict) and 't' in e:
+                    e = dict(e)
+                    try:
+                        e['t'] = bump(e['t'])
+                    except (TypeError, ValueError):
+                        continue
+                out.append(e)
+            st[k] = out
+            n += len(out)
+    for k in TL_SPANS:
+        arr = st.get(k)
+        if isinstance(arr, list):
+            out = []
+            for g in arr:
+                if isinstance(g, dict):
+                    g = dict(g)
+                    for f in ('start', 'end'):
+                        if f in g:
+                            try:
+                                g[f] = bump(g[f])
+                            except (TypeError, ValueError):
+                                pass
+                out.append(g)
+            st[k] = out
+            n += len(out)
+    # 机标回合的最终版是缓存：时间基变了必须让它重算
+    st['auto_final'] = []
+    st.pop('auto_final_stamp', None)
+    return n
+
+
+def ensure_timebase(st):
+    """state 条目升级到时间轴时间基（幂等）。返回 True = 这次做了迁移。"""
+    if st.get('_timebase') == TIMEBASE:
+        return False
+    trs = st.get('tracks') or []
+    try:
+        off = float(trs[0].get('offset') or 0.0) if trs else 0.0
+    except (TypeError, ValueError, AttributeError):
+        off = 0.0
+    shift_timeline(st, off)
+    st['_timebase'] = TIMEBASE
+    return True
+
+
+# ---------------- 项目文件 ----------------
+# 一个「项目」= 一个 JSON 文件（后缀 .tnproj.json），里面装下整份工作现场：
+#   name    项目名（显示在标题栏）
+#   main    主视频路径（第一条视频轨道）
+#   tracks  视频轨道表 —— 每条轨道指向哪个文件、与时间轴的偏移 offset、勾选/静音
+#   ui      界面上所有开关（checkbox / 下拉框）、速度、音量、当前列表、当前条目
+#   annot   人标数据 + 机标数据（与 app_state 里的同名字段一一对应）
+# 项目打开期间，前端每次保存状态都会顺手把项目文件写一遍（节流 1 s），
+# 所以标注是「随标随存」，不依赖用户记得点保存。
+PROJECT = {'path': '', 'name': '', 'main': '', 'ui': {}, 'created': '',
+           'dirty': False, 'saved_at': 0.0}
+PROJ_LOCK = threading.Lock()
+PROJECT_FMT = 'tracknet-project'
+PROJECT_VER = 2          # 2 = 标注时间基改成「时间轴时间」（1 = 第一视频本地时间）
+PROJECT_EXT = '.tnproj.json'
+# 哪些状态字段属于「项目数据」：逐字段抄进项目文件的 annot 里
+ANNOT_FIELDS = (
+    'time', 'viewStart', 'viewSpan',
+    'manual', 'hits', 'neg_hits', 'hits_audible', 'landings', 'man_events',
+    'shoe_cont', 'shoe_burst', 'footstep', 'vhit_manual',
+    'auto', 'auto_hits', 'auto_lands', 'auto_shoe_cont', 'auto_shoe_burst', 'auto_footstep',
+    'detectedUntil', 'coverage', 'coverage_motion', 'coverage_seg', 'court')
+
+
+def project_info():
+    with PROJ_LOCK:
+        return {'open': bool(PROJECT['main']), 'name': PROJECT['name'],
+                'path': PROJECT['path'], 'main': PROJECT['main'],
+                'dirty': bool(PROJECT['dirty']), 'ui': PROJECT['ui'] or {}}
+
+
+def project_owns(path):
+    """这条视频是不是当前项目的主视频。"""
+    with PROJ_LOCK:
+        main = PROJECT['main']
+    if not main or not path:
+        return False
+    return os.path.normcase(os.path.abspath(main)) == os.path.normcase(os.path.abspath(path))
+
+
+def project_snapshot(ui=None):
+    """把内存里的状态整理成项目文件的内容。"""
+    with PROJ_LOCK:
+        main, name, created = PROJECT['main'], PROJECT['name'], PROJECT['created']
+        if ui is None:
+            ui = PROJECT['ui'] or {}
+    st = get_state(main)
+    with STATE_LOCK:
+        tracks = [dict(t) for t in normalize_tracks(st, main)]
+        annot = {}
+        for f in ANNOT_FIELDS:
+            v = st.get(f)
+            annot[f] = v if v is not None else ([] if f not in ('time', 'viewStart', 'viewSpan',
+                                                               'detectedUntil') else 0)
+    return {'format': PROJECT_FMT, 'version': PROJECT_VER, 'timebase': TIMEBASE,
+            'name': name or os.path.splitext(os.path.basename(main))[0],
+            'created': created or time.strftime('%Y-%m-%d %H:%M:%S'),
+            'updated': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'main': main, 'tracks': tracks, 'ui': ui, 'annot': annot}
+
+
+def project_write(path=None, force=False, ui=None):
+    """写项目文件；没给 path 就写回原处。返回 (ok, 路径, 错误)。
+
+    force=False 时节流 1 s —— 前端每 3 s 上报一次播放头，每次都落一份
+    （241 KB 的状态写成 30 KB 的项目文件，1 s 一次完全不卡）。
+    """
+    with PROJ_LOCK:
+        dest = path or PROJECT['path']
+        main = PROJECT['main']
+        if dest and not force and time.time() - PROJECT['saved_at'] < 1.0:
+            return True, dest, ''
+    if not main:
+        return False, '', '还没有打开项目'
+    if not dest:
+        return False, '', '项目还没有保存过（用「另存为」给个文件名）'
+    snap = project_snapshot(ui)
+    tmp = dest + '.tmp'
+    try:
+        d = os.path.dirname(os.path.abspath(dest))
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(snap, f, ensure_ascii=False)
+        os.replace(tmp, dest)
+    except Exception as e:
+        return False, dest, '写项目文件失败：%s' % e
+    with PROJ_LOCK:
+        PROJECT['path'] = os.path.abspath(dest)
+        PROJECT['dirty'] = False
+        PROJECT['saved_at'] = time.time()
+        if not PROJECT['name']:
+            PROJECT['name'] = snap['name']
+    project_remember()          # 下次启动接着开这个项目（真正的落盘在下一次 save_state）
+    return True, os.path.abspath(dest), ''
+
+
+def project_read(path):
+    """读项目文件并做基本校验。返回 dict（原样）。"""
+    with open(path, encoding='utf-8') as f:
+        j = json.load(f)
+    if not isinstance(j, dict) or j.get('format') != PROJECT_FMT:
+        raise ValueError('这不是 TrackNet 项目文件（缺少 format 标记）')
+    main = str(j.get('main') or '')
+    if not main:
+        raise ValueError('项目文件里没有主视频')
+    if not os.path.isfile(main):
+        raise ValueError('项目里的主视频找不到：%s' % main)
+    return j
+
+
+def project_apply(j, path):
+    """把项目内容灌进内存状态（覆盖该主视频当前的状态）。
+
+    老项目（version 1 / 没有 timebase 标记）里的标注是「第一视频本地时间」，
+    这里按主轨 offset 一次性升到时间轴时间；升级后立即写回文件（见 api_project_open）。
+    """
+    main = os.path.abspath(str(j['main']))
+    st = get_state(main)
+    annot = j.get('annot') or {}
+    trs = j.get('tracks') or []
+    try:
+        off = float((trs[0] or {}).get('offset') or 0.0) if trs else 0.0
+    except (TypeError, ValueError, AttributeError):
+        off = 0.0
+    try:
+        ver = int(j.get('version') or 1)
+    except (TypeError, ValueError):
+        ver = 1
+    legacy = (ver < PROJECT_VER) or (str(j.get('timebase') or '') != TIMEBASE)
+    with STATE_LOCK:
+        for f in ANNOT_FIELDS:
+            if f in annot:
+                st[f] = annot[f]
+        st['tracks'] = trs
+        # 机标「最终回合」是按击球声现算的缓存，换了数据必须让它重算
+        st['auto_final'] = []
+        st.pop('auto_final_stamp', None)
+        if legacy:
+            # 老项目：第一视频本地时间 → 时间轴时间
+            shift_timeline(st, off)
+        st['_timebase'] = TIMEBASE
+        st['ui'] = j.get('ui') or {}
+        st['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    normalize_tracks(st, main)
+    with PROJ_LOCK:
+        PROJECT.update(path=os.path.abspath(path),
+                       name=str(j.get('name') or os.path.basename(main)),
+                       main=main, ui=j.get('ui') or {},
+                       created=str(j.get('created') or ''),
+                       dirty=False, saved_at=time.time())
+    project_remember()
+    save_state()
+    return main
+
+
+# ---------------- 重启后接上上次的项目 ----------------
+# 「哪个项目开着」记进 app_state 的一个特殊键（和 __last__ 一样，不是某个视频的条目）。
+# 进程重启时先读它，把项目文件装回来 —— 项目文件是唯一真相，app_state 只是运行时的暂存。
+PROJECT_KEY = '__project__'
+
+
+def project_remember():
+    with PROJ_LOCK:
+        rec = {'path': PROJECT['path'], 'name': PROJECT['name'], 'main': PROJECT['main']}
+    with STATE_LOCK:
+        if rec['main']:
+            STATE[PROJECT_KEY] = rec
+        else:
+            STATE.pop(PROJECT_KEY, None)
+
+
+def project_restore_on_start():
+    """进程启动时调用：上次开着项目就接着开；文件没了就安静地当没有项目。"""
+    try:
+        rec = STATE.get(PROJECT_KEY)
+        if not isinstance(rec, dict):
+            return
+        p = str(rec.get('path') or '')
+        if not p or not os.path.isfile(p):
+            with STATE_LOCK:
+                STATE.pop(PROJECT_KEY, None)
+            return
+        j = project_read(p)
+        project_apply(j, p)
+        print('已接上上次的项目：%s' % (PROJECT['name'] or p))
+    except Exception as e:
+        print('上次的项目没接上（%s），按「没有项目」启动' % e)
+
+
 # ---------------- 多视频并发的按路径状态 ----------------
 def play_of(path):
     """这个视频的播放头状态（不存在就建一个）。"""
@@ -1457,6 +1777,8 @@ def get_state(path):
             st['coverage_motion'] = [list(x) for x in st['coverage']]
         if not st['coverage_seg'] and st['coverage']:
             st['coverage_seg'] = [list(x) for x in st['coverage']]
+        # 老状态里的标注是第一视频本地时间 → 升到时间轴时间（幂等）
+        ensure_timebase(st)
         return st
 
 
@@ -1503,7 +1825,23 @@ def ensure_auto_final(st, path):
                 return st.get('auto_final') or []
         import rally_plan
         sdiff = (load_ground(path).get('sdiff') or [])
-        final = rally_plan.build(hits, sdiff)
+        # 击球声是时间轴时间，ground 的 sdiff 是视频本地时间：先换回本地再算
+        off = tl_off(path)
+        hits_local = []
+        for h in hits:
+            try:
+                hits_local.append([float(h[0]) - off, float(h[1])])
+            except (TypeError, ValueError, IndexError):
+                continue
+        final = rally_plan.build(hits_local, sdiff)
+        for g in final:                     # 结果再升回时间轴
+            if isinstance(g, dict):
+                for f in ('start', 'end'):
+                    if f in g:
+                        try:
+                            g[f] = round(float(g[f]) + off, 3)
+                        except (TypeError, ValueError):
+                            pass
         with STATE_LOCK:
             st['auto_final'] = final
             st['auto_final_stamp'] = stamp
@@ -1517,7 +1855,10 @@ def bootstrap_annot(path):
     """对 annot.mp4 预置已有的离线人工标记与 v4 检测结果"""
     k = key_of(path)
     with STATE_LOCK:
-        if k in STATE and STATE[k]['manual']:
+        # 状态里已经有东西（人标 / 机标 / 保存过）就不再播种：
+        # 否则用户把 annot.mp4 的人标清空后，一刷新又被 sig/manual.csv 复活一遍
+        if k in STATE and (STATE[k]['manual'] or STATE[k].get('auto')
+                           or STATE[k].get('man_events') or STATE[k].get('updated')):
             return
     base = os.path.dirname(os.path.abspath(path))
     manual_csv = os.path.join(ROOT, 'sig', 'manual.csv')
@@ -1534,8 +1875,9 @@ def bootstrap_annot(path):
         return
     auto = []
     st = get_state(path)
+    off = tl_off(path)          # sig/manual.csv 是第一视频本地时间 → 升到时间轴
     with STATE_LOCK:
-        st['manual'] = manual
+        st['manual'] = [[round(a + off, 2), round(b + off, 2)] for a, b in manual]
         st['auto'] = auto
         st['detectedUntil'] = 0.0
     save_state()
@@ -1733,8 +2075,24 @@ def job_covered(job):
 
 
 def effective_coverage(st, job=None):
-    """账本 + 正在扫的部分 = 真正「已经有机标数据」的范围。"""
-    cov = list(st.get('coverage') or [])
+    """账本 + 正在扫的部分 = 真正「已经有机标数据」的范围。
+
+    返回的是**视频本地时间**（机标作业 / 缺口调度都按本地时间跑）；
+    state 里的账本是时间轴时间，这里先减掉主轨 offset。
+    """
+    off = 0.0
+    trs = st.get('tracks') or []
+    if trs:
+        try:
+            off = float(trs[0].get('offset') or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            off = 0.0
+    cov = []
+    for r in (st.get('coverage') or []):
+        try:
+            cov.append([float(r[0]) - off, float(r[1]) - off])
+        except (TypeError, ValueError, IndexError):
+            continue
     if job is not None and not getattr(job, '_finished', True):
         cov = cov + job_covered(job)
     return gapfill.merge(cov)
@@ -2257,6 +2615,8 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if u.path == '/api/state':
             return self.api_state(q)
+        if u.path == '/api/project':
+            return self.api_project_info()
         if u.path == '/api/detect/status':
             return self.api_detect_status(q)
         if u.path == '/api/friend':
@@ -2346,6 +2706,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_pose_tracks_dump(b)
         if u.path == '/api/open':
             return self.api_open(b)
+        if u.path == '/api/project/new':
+            return self.api_project_new(b)
+        if u.path == '/api/project/open':
+            return self.api_project_open(b)
+        if u.path == '/api/project/save':
+            return self.api_project_save(b)
+        if u.path == '/api/project/close':
+            return self.api_project_close()
+        if u.path == '/api/project/rename':
+            return self.api_project_rename(b)
         if u.path == '/api/state':
             return self.api_save_state(b)
         if u.path == '/api/detect/start':
@@ -2392,12 +2762,21 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 具体 API ----
     def api_open(self, b):
+        """老接口：直接打开一条视频（「文件 → 新建项目」内部也走这里）。"""
         path = b.get('path')
         err = ''
         if not path:
             path, err = self.ask_video()
         if not path or not os.path.isfile(path):
             return self._json({'cancelled': True, 'error': err})
+        return self._json(self._open_video(os.path.abspath(path)))
+
+    def _open_video(self, path, seed=True):
+        """把视频装进来并返回整份状态（api_open / 项目新建 / 项目打开共用）。
+
+        seed=False：不要用 sig/manual.csv 之类的离线结果给 annot.mp4 播种
+        —— 打开项目时项目文件才是唯一真相，哪怕项目里的人标是空的。
+        """
         path = os.path.abspath(path)
         CURRENT['path'] = path
         # 这个视频第一次打开时建一份自己的播放头 / 调度状态；
@@ -2409,7 +2788,8 @@ class Handler(BaseHTTPRequestHandler):
         save_state()
         info = probe(path)
         st = get_state(path)
-        if os.path.normcase(path) == os.path.normcase(os.path.join(ROOT, 'annot.mp4')):
+        if seed and not project_owns(path) and \
+                os.path.normcase(path) == os.path.normcase(os.path.join(ROOT, 'annot.mp4')):
             bootstrap_annot(path)
             st = get_state(path)
         tok = token_for(path)
@@ -2437,12 +2817,13 @@ class Handler(BaseHTTPRequestHandler):
                              coverage_motion=st.get('coverage_motion') or [],
                              coverage_seg=st.get('coverage_seg') or [],
                              court=st.get('court') or None,
+                             ui=st.get('ui') or {},
                              tracks=[dict(_t, token=token_for(_t['path']))
                                      for _t in normalize_tracks(st, path)])
-        self._json(dict(cancelled=False, path=path, name=os.path.basename(path),
-                        token=tok, video=info, playable=playable(info), state=state_out,
-                        gaps=gi['gaps'], covered=gi['covered'],
-                        proxyToken=proxy_token))
+        return dict(cancelled=False, path=path, name=os.path.basename(path),
+                    token=tok, video=info, playable=playable(info), state=state_out,
+                    gaps=gi['gaps'], covered=gi['covered'],
+                    proxyToken=proxy_token, project=project_info())
 
     def ask_video(self, title='选择羽毛球视频'):
         """用 Windows 原生文件对话框选视频（不依赖 tkinter，可置顶显示）。
@@ -2475,6 +2856,196 @@ class Handler(BaseHTTPRequestHandler):
             return (lines[-1] if lines else ''), ''
         except Exception as e:
             return '', '打开文件对话框失败：%s' % e
+
+    # ---- 项目 ----
+    def ask_path_dialog(self, title, filt, save=False, filename=''):
+        """Windows 原生「打开 / 保存」文件对话框（项目文件用）。返回 (路径, 错误)。"""
+        if not is_local_addr(self.client_address[0]):
+            return '', ('文件对话框只会弹在运行服务的电脑（%s）上，请在那台电脑上操作。'
+                        % (host_name() or '本机'))
+        if save:
+            dlg = ("$d=New-Object System.Windows.Forms.SaveFileDialog;"
+                   "$d.Title='%s';$d.Filter='%s';$d.AddExtension=$true;"
+                   "$d.FileName='%s';") % (str(title).replace("'", "''"),
+                                           str(filt).replace("'", "''"),
+                                           str(filename).replace("'", "''"))
+        else:
+            dlg = ("$d=New-Object System.Windows.Forms.OpenFileDialog;"
+                   "$d.Title='%s';$d.Filter='%s';") % (str(title).replace("'", "''"),
+                                                       str(filt).replace("'", "''"))
+        ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+              "$f=New-Object System.Windows.Forms.Form;"
+              "$f.TopMost=$true;$f.ShowInTaskbar=$false;"
+              "$f.WindowState=[System.Windows.Forms.FormWindowState]::Minimized;"
+              + dlg +
+              "if($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK)"
+              "{[Console]::Out.WriteLine($d.FileName)};"
+              "$f.Dispose()")
+        try:
+            r = subprocess.run(['powershell', '-NoProfile', '-STA', '-Command', ps],
+                               capture_output=True, text=True, timeout=900,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if r.returncode != 0:
+                return '', (r.stderr or '打开文件对话框失败').strip()[:300]
+            lines = [l.strip() for l in (r.stdout or '').splitlines() if l.strip()]
+            return (lines[-1] if lines else ''), ''
+        except Exception as e:
+            return '', '打开文件对话框失败：%s' % e
+
+    def ask_project(self):
+        return self.ask_path_dialog(
+            '打开项目', 'TrackNet 项目|*.tnproj.json;*.json|所有文件|*.*')
+
+    def ask_project_save(self, name='新项目'):
+        base = (name or '新项目').replace('/', '_').replace('\\', '_')
+        if not base.lower().endswith(PROJECT_EXT):
+            base += PROJECT_EXT
+        return self.ask_path_dialog('项目另存为', 'TrackNet 项目|*' + PROJECT_EXT,
+                                    save=True, filename=base)
+
+    def api_project_info(self):
+        return self._json(project_info())
+
+    def _kill_job_of(self, path):
+        """换项目前把旧项目的机标作业停掉（不同视频的作业互不影响，但别让它空转）。"""
+        if not path:
+            return
+        j = job_of(path)
+        if j and not j._finished:
+            try:
+                kill_job(j)
+            except Exception:
+                pass
+
+    def api_project_new(self, b):
+        """新建项目：选一条主视频，从零开始（该视频已有的标注不销毁，直接沿用）。"""
+        path = b.get('video') or ''
+        err = ''
+        if not path:
+            path, err = self.ask_video('新建项目：选择主视频')
+        if not path or not os.path.isfile(path):
+            return self._json({'cancelled': True, 'error': err})
+        path = os.path.abspath(path)
+        with PROJ_LOCK:
+            old_main = PROJECT['main']
+            old_path = PROJECT['path']
+        if old_main and old_main != path:
+            self._kill_job_of(old_main)
+            if old_path:                    # 换项目前把旧项目落一次盘
+                project_write(old_path, force=True)
+        st = get_state(path)
+        had = bool((st.get('manual') or []) or (st.get('auto') or [])
+                   or (st.get('man_events') or []))
+        with PROJ_LOCK:
+            PROJECT.update(path='', name=os.path.splitext(os.path.basename(path))[0],
+                           main=path, ui={}, created=time.strftime('%Y-%m-%d %H:%M:%S'),
+                           dirty=True, saved_at=0.0)
+        project_remember()
+        out = self._open_video(path)
+        out['project'] = project_info()
+        out['had_data'] = had
+        return self._json(out)
+
+    def api_project_open(self, b):
+        """打开项目：整份工作现场（轨道 / 开关 / 播放头 / 人标 / 机标）一起装回来。"""
+        path = b.get('path') or ''
+        err = ''
+        if not path:
+            path, err = self.ask_project()
+        if not path:
+            return self._json({'cancelled': True, 'error': err})
+        path = os.path.abspath(path)
+        try:
+            j = project_read(path)
+        except Exception as e:
+            return self._json({'cancelled': True, 'error': str(e)[:300]})
+        with PROJ_LOCK:
+            old_main = PROJECT['main']
+            old_path = PROJECT['path']
+        if old_path and os.path.normcase(old_path) != os.path.normcase(path):
+            project_write(old_path, force=True)
+        if old_main and os.path.normcase(old_main) != os.path.normcase(str(j['main'])):
+            self._kill_job_of(old_main)
+        try:
+            ver = int(j.get('version') or 1)
+        except (TypeError, ValueError):
+            ver = 1
+        legacy = (ver < PROJECT_VER) or (str(j.get('timebase') or '') != TIMEBASE)
+        try:
+            main = project_apply(j, path)
+        except Exception as e:
+            return self._json({'cancelled': True, 'error': '装项目失败：%s' % e})
+        out = self._open_video(main, seed=False)
+        if legacy:
+            # 老项目（第一视频时间）→ 时间轴时间：转换完立刻写回，并留一份原文件备份
+            bak = path + '.bak-v%d' % ver
+            try:
+                if not os.path.exists(bak):
+                    shutil.copy2(path, bak)
+            except Exception:
+                pass
+            project_write(path, force=True)
+            out['migrated'] = True
+        out['project'] = project_info()
+        return self._json(out)
+
+    def api_project_save(self, b):
+        with PROJ_LOCK:
+            if not PROJECT['main']:
+                return self._json({'ok': False, 'error': '还没有打开项目'})
+        name = str(b.get('name') or '').strip()
+        if name:
+            with PROJ_LOCK:
+                PROJECT['name'] = name[:60]
+        dest = str(b.get('path') or '')
+        if b.get('as'):
+            with PROJ_LOCK:
+                dest, err = self.ask_project_save(PROJECT['name'])
+            if not dest:
+                return self._json({'ok': False, 'cancelled': True, 'error': err})
+        if dest and not dest.lower().endswith('.json'):
+            dest += PROJECT_EXT
+        # ★ 另存为时「文件名就是新的项目名」：用户把 annot.tnproj.json 存成
+        #   20261207.tnproj.json，标题栏必须跟着叫 20261207 —— 否则标题里还是旧名、
+        #   菜单底下的路径提示却已经是新文件名，同一屏两个名字（2026-12-08 用户指出）。
+        #   只想改名不改文件名的走「重命名项目」。
+        if b.get('as') and dest:
+            stem = os.path.basename(dest)
+            low = stem.lower()
+            for suf in (PROJECT_EXT, '.json'):
+                if low.endswith(suf):
+                    stem = stem[:-len(suf)]
+                    break
+            stem = stem.strip()
+            if stem:
+                with PROJ_LOCK:
+                    PROJECT['name'] = stem[:60]
+        ok, p, err = project_write(dest or None, force=True)
+        info = project_info()
+        return self._json({'ok': ok, 'path': p, 'name': info['name'], 'error': err})
+
+    def api_project_close(self):
+        with PROJ_LOCK:
+            main, had_path, name = PROJECT['main'], PROJECT['path'], PROJECT['name']
+        if main and had_path:                # 关之前落一次盘
+            project_write(had_path, force=True)
+        if main:
+            self._kill_job_of(main)
+        with PROJ_LOCK:
+            PROJECT.update(path='', name='', main='', ui={}, created='',
+                           dirty=False, saved_at=0.0)
+        project_remember()
+        save_state()
+        return self._json({'ok': True, 'closed': name})
+
+    def api_project_rename(self, b):
+        name = str(b.get('name') or '').strip()[:60]
+        with PROJ_LOCK:
+            if not PROJECT['main']:
+                return self._json({'ok': False, 'error': '还没有打开项目'})
+            PROJECT['name'] = name
+        project_write(None, force=True)
+        return self._json({'ok': True, 'name': name})
 
     def api_friend(self, q):
         """朋友的 badminton.audio_hits 识别出的击球点（按视频缓存，首次约 1~3s）"""
@@ -2706,6 +3277,7 @@ class Handler(BaseHTTPRequestHandler):
             }, 409)
         with STATE_LOCK:
             if 'time' in b:
+                # 前端报的就是时间轴时间（phNow()），原样存
                 st['time'] = round(float(b['time']), 2)
             if 'viewStart' in b:
                 st['viewStart'] = round(float(b['viewStart']), 2)
@@ -2743,8 +3315,20 @@ class Handler(BaseHTTPRequestHandler):
                     st[_k] = new
             # auto / detectedUntil 由检测作业维护，不接受前端回写，
             # 否则多个标签页会把旧结果覆盖回来
+            if 'ui' in b and isinstance(b['ui'], dict):
+                # 界面开关 / 速度 / 音量 / 当前列表 / 当前条目：整份存下来，
+                # 打开项目时原样还原（历史版本没有这个字段也不影响）
+                st['ui'] = b['ui']
             st['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
         save_state()
+        if 'ui' in b and isinstance(b['ui'], dict):
+            k = os.path.normcase(os.path.abspath(path))
+            with PROJ_LOCK:
+                if PROJECT['main'] and os.path.normcase(os.path.abspath(PROJECT['main'])) == k:
+                    PROJECT['ui'] = b['ui']
+        if project_owns(path):
+            # 带 ui 的请求（用户刚动过开关）立刻落盘；只有播放头的请求按 1 s 节流
+            project_write(force=('ui' in b))
         return self._json({'ok': True})
 
     def api_detect_start(self, b):
@@ -2776,7 +3360,7 @@ class Handler(BaseHTTPRequestHandler):
         play['t'] = start
         sup['manual'] = True          # 手动模式：即使没在播放也把缺口补完
         st = get_state(path)
-        gs = gapfill.gaps(st.get('coverage') or [], dur)
+        gs = gapfill.gaps(effective_coverage(st), dur)
         target = gapfill.pick_target(gs, start, GAP_WINDOW)
         if not target:
             target = (0.0, dur)
@@ -3035,6 +3619,8 @@ class Handler(BaseHTTPRequestHandler):
             if 'vhit_manual' in b:
                 st['vhit_manual'] = sorted(round(float(x), 2) for x in b['vhit_manual'])
         save_state()
+        if project_owns(path):
+            project_write()      # 人标改动立刻落到项目文件（内部节流 1 s）
         return self._json({'ok': True, 'count': len(st['manual']), 'hits': len(st['hits']),
                            'neg_hits': len(st['neg_hits']), 'landings': len(st['landings']),
                            'hits_audible': len(st.get('hits_audible') or [])})
@@ -3089,6 +3675,9 @@ class Handler(BaseHTTPRequestHandler):
         a = float(b.get('start', 0))
         e2 = float(b.get('end', 0))
         a = max(0.0, a - LEAD_IN)      # 导出往前多带一秒（不改回合数据）
+        # 前端传的是时间轴时间；ffmpeg 要按视频本地时间 seek
+        off = tl_off(path)
+        a, e2 = max(0.0, a - off), max(0.0, e2 - off)
         if e2 - a < 0.3:
             return self._json({'error': '区间太短'}, 400)
         try:
@@ -3142,6 +3731,11 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=work_multi, daemon=True).start()
             return self._json({'ok': True, 'cached': False,
                                'name': os.path.basename(out)})
+        # 单轨：ffmpeg 按视频本地时间 seek
+        off = tl_off(path)
+        a, e2 = max(0.0, a - off), max(0.0, e2 - off)
+        if e2 - a < 0.3:
+            return self._json({'error': '区间太短'}, 400)
         try:
             outdir, out = clip_path_of(path, a, e2)
         except Exception as e:
@@ -3525,6 +4119,7 @@ def main():
         elif a.startswith('--state='):
             STATE_FILE = os.path.abspath(a.split('=', 1)[1])
     STATE = load_state()
+    project_restore_on_start()          # 上次开着项目：把项目文件装回来
     no_fw = '--no-fw' in sys.argv
     # 只在跑默认端口时才「检测到已运行就打开浏览器」；支线/测试端口必须独立启动
     if force_port is None and already_running(PORT_DEFAULT):

@@ -624,6 +624,12 @@ class DetectJob(threading.Thread):
     def __init__(self, path, start, end, segments=None, duration=0.0):
         super().__init__(daemon=True)
         self.path = path
+        # 主轨在时间轴上的偏移：作业内部一律用视频本地时间，写回 state 时才 +off
+        try:
+            import app_server
+            self.off = app_server.tl_off(path)
+        except Exception:
+            self.off = 0.0
         # 「击球画」：逐帧光流在扫描里实时算（_recompute_vhit）。
         # 画面信心从这条实时曲线来，不再读 scene_hit.py 的离线缓存。
         self._vconf = []           # [(t, 画面信心)]，融合用
@@ -1297,6 +1303,7 @@ class DetectJob(threading.Thread):
         except Exception:
             return
         st = app_server.get_state(self.path)
+        off = self.off
         a = self.pass_start
         b = max(a, min(float(self.pass_end), max(a, self._audio_pos())))
         if b - a < 0.2:
@@ -1322,9 +1329,10 @@ class DetectJob(threading.Thread):
                 for key, vals in (('auto_shoe_cont', cont),
                                   ('auto_shoe_burst', burst),
                                   ('auto_footstep', foot)):
-                    old = [float(x) for x in (st.get(key) or [])
-                           if float(x) < a - 0.05 or float(x) > b + 0.05]
-                    st[key] = sorted(set(round(v, 2) for v in old + vals))
+                    # 旧值是时间轴时间 → 先换回本地再按本遍区间过滤，写回时再 +off
+                    old = [float(x) - off for x in (st.get(key) or [])
+                           if float(x) - off < a - 0.05 or float(x) - off > b + 0.05]
+                    st[key] = sorted(set(round(v + off, 2) for v in old + vals))
             # 机标球落（声音）：随音频分析进度每 4 秒增量写入，
             # 不必等整遍扫完（否则多段补扫时只有最后一段能看到球落）。
             # 锚点用「声音+画面融合击球」（hit_fusion），不再直接用纯音频击球；
@@ -1337,9 +1345,9 @@ class DetectJob(threading.Thread):
                 newl = [round(float(l['t']), 2) for l in lands
                         if a - 0.05 <= l['t'] <= b + 0.05]
                 with app_server.STATE_LOCK:
-                    oldl = [float(x) for x in (st.get('auto_lands') or [])
-                            if float(x) < a - 0.05 or float(x) > b + 0.05]
-                    st['auto_lands'] = sorted(set(round(v, 2) for v in oldl + newl))
+                    oldl = [float(x) - off for x in (st.get('auto_lands') or [])
+                            if float(x) - off < a - 0.05 or float(x) - off > b + 0.05]
+                    st['auto_lands'] = sorted(set(round(v + off, 2) for v in oldl + newl))
             except Exception:
                 pass
         except Exception:
@@ -1351,15 +1359,17 @@ class DetectJob(threading.Thread):
         except Exception:
             return
         st = app_server.get_state(self.path)
+        off = self.off
         # 只用「音频也分析完了」的那一段：画面往往跑在前面，停下时
         # 不能把没做过音频分析的区间写进 auto_hits / coverage。
         a = self.pass_start
         b = min(max(self.video_t, a), max(a, self._audio_pos()))
         keep = []
         for g in st['auto']:
-            if g['end'] <= a + 0.05 or g['start'] >= b - 0.05:
+            gs, ge = float(g['start']) - off, float(g['end']) - off
+            if ge <= a + 0.05 or gs >= b - 0.05:
                 keep.append(dict(g))      # 完全不在这遍范围内：保留
-            elif g['start'] < a - 0.05 or g['end'] > b + 0.05:
+            elif gs < a - 0.05 or ge > b + 0.05:
                 # 跨过这一遍的边界（起点或终点）：保留。
                 # 跨终点这一支原来漏了 —— 上一遍算出的、伸到这一遍之后的回合
                 # 会在这一遍收尾时被整段删掉（两个 pass 之间正好卡着一个回合）。
@@ -1369,7 +1379,10 @@ class DetectJob(threading.Thread):
                 continue
             if not final and seg['last'] + OPEN_LAG > b:
                 continue                       # 还没结束，先不写死
-            keep.append({k: v for k, v in seg.items() if k != 'last'})
+            sg = {k: v for k, v in seg.items() if k != 'last'}
+            sg['start'] = round(float(sg['start']) + off, 3)   # 本段是本地时间 → 时间轴
+            sg['end'] = round(float(sg['end']) + off, 3)
+            keep.append(sg)
         keep.sort(key=lambda x: x['start'])
         merged = []
         for g in keep:
@@ -1389,10 +1402,10 @@ class DetectJob(threading.Thread):
             # 门控只用于切回合，不该把时间轴上的声音击球点也过滤掉——
             # 那正是用户看到「机标击球（声音）与人标可闻击球差很多」的原因。
             hits = [h for h in (st.get('auto_hits') or [])
-                    if h[0] < a - 0.05 or h[0] > b + 0.05]
+                    if float(h[0]) - off < a - 0.05 or float(h[0]) - off > b + 0.05]
             for t, s in self._audio_hits:
                 if a - 0.05 <= t <= b + 0.05:
-                    hits.append([round(t, 2), round(float(s), 2)])
+                    hits.append([round(t + off, 2), round(float(s), 2)])
             hits.sort(key=lambda x: x[0])
             st['auto_hits'] = hits
             # 机标球落（声音）：这一遍音频扫完就算一次（不能只在整个作业收尾时算，
@@ -1404,11 +1417,11 @@ class DetectJob(threading.Thread):
                     anchors = self._fused_anchor_times()
                     lands = (audio48.detect_landings(evp, anchors, anchors)
                              if evp and anchors else [])
-                    olds = [float(x) for x in (st.get('auto_lands') or [])
-                            if float(x) < a - 0.05 or float(x) > b + 0.05]
+                    olds = [float(x) - off for x in (st.get('auto_lands') or [])
+                            if float(x) - off < a - 0.05 or float(x) - off > b + 0.05]
                     newl = [round(float(l['t']), 2) for l in lands
                             if a - 0.05 <= l['t'] <= b + 0.05]
-                    st['auto_lands'] = sorted(olds + newl)
+                    st['auto_lands'] = sorted(round(v + off, 2) for v in olds + newl)
                 except Exception:
                     pass
             # 机标球鞋 / 脚步：每一遍音频扫完就发布本遍结果（实时）
@@ -1434,18 +1447,25 @@ class DetectJob(threading.Thread):
                     for key, vals in (('auto_shoe_cont', cont),
                                       ('auto_shoe_burst', burst),
                                       ('auto_footstep', foot)):
-                        old = [float(x) for x in (st.get(key) or [])
-                               if float(x) < a - 0.05 or float(x) > b + 0.05]
-                        st[key] = sorted(set(round(v, 2) for v in old + vals))
+                        old = [float(x) - off for x in (st.get(key) or [])
+                               if float(x) - off < a - 0.05 or float(x) - off > b + 0.05]
+                        st[key] = sorted(set(round(v + off, 2) for v in old + vals))
                 except Exception:
                     pass
-            st['detectedUntil'] = round(max(st.get('detectedUntil', 0), b), 1)
+            st['detectedUntil'] = round(max(float(st.get('detectedUntil') or 0) - off, b) + off, 1)
             # 三本账分开记：画面运动量 / 声音击球 / 回合段。
             # 一次扫描里三者速度不同（画面约 15 倍速、音频约 6 倍速），
             # 合成一本就会用画面的位置给「音频还没分析」的区间记假账。
             def _ledger(key, ranges):
-                cov = gapfill.merge(list(st.get(key) or []) + ranges)
-                st[key] = [[round(x, 2), round(y, 2)] for x, y in cov]
+                # 账本存时间轴时间；本遍区间是本地时间 → 先换回本地合并，再升回去
+                old = []
+                for r in (st.get(key) or []):
+                    try:
+                        old.append([float(r[0]) - off, float(r[1]) - off])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                cov = gapfill.merge(old + list(ranges))
+                st[key] = [[round(x + off, 2), round(y + off, 2)] for x, y in cov]
 
             bm = min(self.pass_end, max(self.video_t, a))
             _ledger('coverage_motion',
@@ -1465,7 +1485,22 @@ class DetectJob(threading.Thread):
             sig = app_server.ground_sig(self.path)     # 先取签名：戳不能比数据新
             g = app_server.load_ground(self.path)
             sdiff = g.get('sdiff') or []
-            final_rounds = rally_plan.build(hits_all, sdiff)
+            # 击球声是时间轴时间，ground 的 sdiff 是视频本地时间 → 换回本地再算
+            hits_local = []
+            for h in hits_all:
+                try:
+                    hits_local.append([float(h[0]) - off, float(h[1])])
+                except (TypeError, ValueError, IndexError):
+                    continue
+            final_rounds = rally_plan.build(hits_local, sdiff)
+            for _g in final_rounds:          # 结果升回时间轴
+                if isinstance(_g, dict):
+                    for f in ('start', 'end'):
+                        if f in _g:
+                            try:
+                                _g[f] = round(float(_g[f]) + off, 3)
+                            except (TypeError, ValueError):
+                                pass
             with app_server.STATE_LOCK:
                 st['auto_final'] = final_rounds
                 st['auto_final_stamp'] = app_server.auto_final_stamp(self.path, hits_all, sig)
