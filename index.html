@@ -473,7 +473,7 @@
       </div>
       <!-- 满窗标定的右上角：取消 / 保存（编辑或新增场地标定都走这里） -->
       <div id="courtMaxBar">
-        <span id="courtMaxTip">拖动端点 / 线身改标线 · 右键线：改名 / 删除 · 画面空白处右键：加线 · 空格播放暂停</span>
+        <span id="courtMaxTip">拖动端点 / 线身改标线 · 右键自定义线：改名 / 删除 · 红色内建线固定 · 空白处右键：加线</span>
         <button id="courtMaxCancel" type="button" title="放弃这次改动，恢复保存前的标定 (Esc)">取消</button>
         <button id="courtMaxSave" type="button" title="把这次改动写回这条轨道，缩略图/播放窗口按新裁剪显示">保存</button>
       </div>
@@ -781,11 +781,12 @@ function rallyColor(src, dur){
     : ['rgba(112,80,8,.94)', '#a87c15'];     // 深黄
 }
 function padRallies(list){
-  const dur = D.duration || Infinity;
+  // 回合时间与播放头都是时间轴时间；片头/片尾用主视频在时间轴上的区间
+  const lo = mainLo(), hi = mainHi();
   const raw = list.map(g => ({a: g.start, b: g.end}));
   list.forEach((g, i) => {
-    let a = Math.max(0, g.start - RALLY_PAD);
-    let b = Math.min(dur, g.end + RALLY_PAD);
+    let a = Math.max(lo, g.start - RALLY_PAD);
+    let b = Math.min(hi, g.end + RALLY_PAD);
     if (i > 0){
       const m = (raw[i - 1].b + raw[i].a) / 2;
       a = Math.min(Math.max(a, m), g.start);
@@ -794,8 +795,8 @@ function padRallies(list){
       const m = (raw[i].b + raw[i + 1].a) / 2;
       b = Math.max(Math.min(b, m), g.end);
     }
-    g.start = +Math.max(0, a).toFixed(2);
-    g.end = +Math.min(dur, b).toFixed(2);
+    g.start = +Math.max(lo, a).toFixed(2);
+    g.end = +Math.min(hi, b).toFixed(2);
     g.duration = +(g.end - g.start).toFixed(2);
   });
   return list;
@@ -907,10 +908,10 @@ function syncPlayBtn(){
    未勾「回合」= 整片一条；勾了 = 全部（长）条目，按时间排序（没有就是空列表）。 */
 function beginOverlayPlayback(){
   if (!D.path) return;
-  const p = Math.max(0, Math.min(D.duration || 0, phNow() - OFF0()));   // 第一视频时间
+  const p = phNow();                                   // 时间轴时间（标注时间基）
   D.batch = null;
   let kind = 'whole';
-  let list = [{start: 0, end: D.duration || 0, duration: D.duration || 0, _whole: true}];
+  let list = [{start: mainLo(), end: mainHi(), duration: D.duration || 0, _whole: true}];
   if (D.skipIdle){
     kind = 'time';
     list = effectiveRallies().map(g => Object.assign({}, g));
@@ -920,8 +921,8 @@ function beginOverlayPlayback(){
   D.curKind = kind; D.curList = list; D.curI = m.i;
   D.playTo = null;
   if (Math.abs(m.t - p) > 0.03){
-    D.autoSeekTo = m.t;              // 程序自己夹紧进度，不算用户改位置
-    seekProject(m.t + OFF0());
+    D.autoSeekTo = m.t - OFF0();       // 程序自己夹紧进度，不算用户改位置（seeked 比的是视频本地时间）
+    seekProject(m.t);
   }
   D.playingKey = curRallyKey();
   D.listActiveKey = null;          // 主动播放：把高亮条目滚回视口
@@ -2923,7 +2924,7 @@ function applyGroundRows(rows){
   if (!Array.isArray(rows) || !rows.length) return;
   let addedSd = false;
   for (const r of rows){
-    const t = +(r && r[0]);
+    const t = TL(r && r[0]);          // 服务端按视频本地时间下发 → 升到时间轴
     if (!isFinite(t)) continue;
     const sd = r[3];
     if (sd != null && isFinite(sd)){ upsertByT(D.gdiff, t, +sd, 5e-4); addedSd = true; }
@@ -2940,7 +2941,7 @@ async function loadGround(){
   try{
     const j = await (await fetch(apiUrl('/api/ground'))).json();
     if (!j) return;
-    D.gdiff = (Array.isArray(j.sdiff) ? j.sdiff : []).map(p => [p[0], p[1]]);
+    D.gdiff = (Array.isArray(j.sdiff) ? j.sdiff : []).map(p => [TL(p[0]), p[1]]);
     _g10 = null;   // 新文件/新数据：丢掉 10 Hz 缓存
     D.groundStats = j.stats || {};
     D.groundHint = j.hint || '';
@@ -3314,7 +3315,7 @@ function drawDbgLegend(w, h){
   });
   if (!DBG.diff) return;
   let scv = null, bd = Infinity;
-  const t = video.currentTime || 0;
+  const t = phNow();                     // D.gdiff 是时间轴时间
   for (const [tt, s] of D.gdiff){
     const d = Math.abs(tt - t);
     if (d < bd){ bd = d; scv = s; }
@@ -3353,8 +3354,8 @@ function drawVhitDebug(w, h){
   dbgCtx.textAlign = 'left'; dbgCtx.textBaseline = 'bottom';
   dbgCtx.fillStyle = 'rgba(216,180,254,.98)';
   dbgCtx.fillText('击球画检测远区', x0 + 4, y0 - 4);
-  // 当前分数条（0~1）
-  const t = video.currentTime || 0;
+  // 当前分数条（0~1）；D.vscore 是时间轴时间
+  const t = phNow();
   const sc = vhitScoreAt(t);
   const bw = Math.min(180, (x1 - x0) * 0.42), bh = 8;
   const bx = x0 + 4, by = y1 + 6;
@@ -3455,7 +3456,7 @@ function refreshPeople(force){
   if (!dbgAny()) return;
   if (!dbgLayout()) return;
   let scv = null, bd = Infinity;
-  const t = video.currentTime || 0;
+  const t = phNow();                       // D.gdiff 是时间轴时间
   for (const [tt, s] of D.gdiff){
     const d = Math.abs(tt - t);
     if (d < bd){ bd = d; scv = s; }
@@ -3657,7 +3658,7 @@ function roiDrawCourt(w, h, active, el){
   if (!z && courtEdit && active){
     roiCtx.font = '14px "Segoe UI",sans-serif'; roiCtx.textBaseline = 'top';
     roiCtx.fillStyle = 'rgba(255,120,120,.95)';
-    roiCtx.fillText('右键画面空白处：增加标线 · 右键标线：改名 / 删除', 10, 10);
+    roiCtx.fillText('右键空白处：增加标线 · 右键自定义线：改名 / 删除（红色内建线固定）', 10, 10);
   }
 }
 /* 一条标线「画出来的那一段」：有分区求交时用交点（线头正好落在场地角上），
@@ -4186,7 +4187,7 @@ function beginCourtEdit(i, k, localT, isNew){
   applyLayout();
   draw();
   toast((isNew ? '新增' : '编辑') + '场地标定 @ ' + fmt(courtDraft.t) +
-        '：拖端点/线身改线，右键线改名/删除，空白处右键加线；右上角「保存」写回，Esc 取消', 6000);
+        '：拖端点/线身改线，右键自定义线改名/删除（红线固定），空白处右键加线；右上角「保存」写回，Esc 取消', 6000);
 }
 /* 保存：把草稿写回轨道（老标定改 court，新标定 push），再落盘 */
 function courtSave(){
@@ -4364,13 +4365,26 @@ function placeMenuAt(m, x, y){
   m.style.left = Math.min(x, window.innerWidth - rect.width - 8) + 'px';
   m.style.top = Math.min(y, window.innerHeight - rect.height - 8) + 'px';
 }
+/* 内建标线（红线的 8 条：左右边线/近远底线/球网投影/网带/左右立柱）是几何基准，
+   ★ 不允许改名、不允许删除（用户 2026-12-08 明确要求「保留标线（红色线）」）。
+   只有自己加的参考线（type='extra'）才可改名/删除。 */
+function courtLineLocked(l){
+  return !!(l && COURT_TYPES.includes(l.type));
+}
 function openCourtLineMenu(x, y, idx){
   const m = $('menu');
   m.innerHTML = '';
   const l = (idx != null) ? courtData.lines[idx] : null;
   if (l) courtMenuItem(m, '标线「' + courtLineName(l) + '」', null, true);
   else courtMenuItem(m, '在这一点加一条标线', null, true);
-  if (l){
+  if (l && courtLineLocked(l)){
+    // 内建线：菜单里只说明情况，不给改名/删除（灰色、点不动）
+    const d = document.createElement('div');
+    d.className = 'head';
+    d.textContent = '内建标线 · 不能改名或删除';
+    m.appendChild(d);
+    CourtMenuSep(m);
+  } else if (l){
     courtMenuItem(m, '改名…', () => openCourtRename(idx));
     courtMenuItem(m, '删除这条标线', () => deleteCourtLine(idx));
     CourtMenuSep(m);
@@ -4407,6 +4421,10 @@ function deleteCourtLine(idx){
   const l = courtData.lines[idx];
   if (!l) return;
   const nm = courtLineName(l);
+  if (courtLineLocked(l)){                 // 内建红线不许删（菜单里已不给入口，这里再兜一道）
+    toast('「' + nm + '」是内建标线，不能删除', 2600);
+    return;
+  }
   courtData.lines.splice(idx, 1);
   if (courtSel === idx) courtSel = -1;
   else if (courtSel > idx) courtSel--;
@@ -4431,6 +4449,10 @@ let courtNameIdx = -1;
 function openCourtRename(idx){
   const l = courtData.lines[idx];
   if (!l) return;
+  if (courtLineLocked(l)){                 // 内建红线不许改名（菜单里已不给入口，这里再兜一道）
+    toast('「' + courtLineName(l) + '」是内建标线，不能改名', 2600);
+    return;
+  }
   const box = $('courtNameBox'), inp = $('courtNameIn'), err = $('courtNameErr');
   if (!box || !inp) return;
   courtNameIdx = idx;
@@ -4448,6 +4470,7 @@ function closeCourtRename(){
 function commitCourtRename(){
   const idx = courtNameIdx, l = courtData.lines[idx];
   if (!l) return closeCourtRename();
+  if (courtLineLocked(l)){ closeCourtRename(); return; }   // 内建线：直接关掉，不改
   const inp = $('courtNameIn'), err = $('courtNameErr');
   const raw = String(inp.value || '').trim();
   if (!raw){ err.textContent = '名字不能为空'; return; }
@@ -4498,7 +4521,7 @@ async function detectCourtLines(){
     invalidateGroundCache();
     courtSel = -1; courtSelEnd = null;
     courtInfoText(); roiLayout(); saveCourtSoon();
-    toast('检测到 ' + courtData.lines.length + ' 条线；右键线可改名，空白处右键可加线');
+    toast('检测到 ' + courtData.lines.length + ' 条线；右键自定义线可改名/删除，空白处右键可加线');
   }catch(e){ toast('检测失败：' + e.message); }
 }
 $('roiChk').onchange = roiLayout;
@@ -4668,7 +4691,7 @@ function listIndexOfTime(list, t, hint){
 function curItem(){
   const list = D.curList;
   if (!list || !list.length) return null;
-  D.curI = listIndexOfTime(list, video.currentTime || 0, D.curI);
+  D.curI = listIndexOfTime(list, phNow(), D.curI);
   return list[D.curI] || null;
 }
 function isWholeItem(g){ return !!(g && g._whole); }
@@ -4685,10 +4708,10 @@ function activateListItem(i, t){
   if (D.batch && D.batch.list === list) D.batch.i = i;
   D.playingKey = isWholeItem(g) ? null : rallyKey(g);
   D.playTo = (D.curKind === 'list' && !isWholeItem(g))
-    ? Math.min(mainHi(), g.end + OFF0()) : null;
-  seekProject(Math.min(D.duration || g.end, t) + OFF0());
-  const _tt = t + OFF0();
-  if (D.duration && (_tt < D.view0 || _tt > D.view0 + D.span)){
+    ? Math.min(mainHi(), g.end) : null;
+  seekProject(Math.min(tlRange()[1], t));
+  const _tt = t;
+  if (_tt < D.view0 || _tt > D.view0 + D.span){
     const _r = tlRange();
     D.view0 = Math.max(_r[0], Math.min(_r[1] - D.span, _tt - D.span * 0.3));
   }
@@ -4713,7 +4736,7 @@ function stepInList(dir){
     D.viewAuto = true; markPlayingRow(); draw();
     return;
   }
-  const t = Math.max(0, Math.min(D.duration || 0, ph - OFF0()));
+  const t = phNow();
   const i = listIndexOfTime(list, t, D.curI);
   let delta = step, guard = 0, wrapped = false;
 
@@ -4763,7 +4786,7 @@ function switchVideo(dir){
   if (!D.path) return;
   const list = D.curList;
   if (!list || !list.length) return toast('还没有当前列表：先播放', 1400);
-  const i = listIndexOfTime(list, video.currentTime || 0, D.curI);
+  const i = listIndexOfTime(list, phNow(), D.curI);
   let j = i + dir, wrapped = false;
   if (j < 0){ j = list.length - 1; wrapped = true; }
   if (j >= list.length){ j = 0; wrapped = true; }
@@ -4798,7 +4821,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd'){ e.preventDefault(); stepRate(1); return; }
   if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract'){ e.preventDefault(); stepRate(-1); return; }
   const evType = MAN_KEY_MAP[e.key];
-  if (evType && D.showMan && !courtEdit){ e.preventDefault(); markManAt(video.currentTime || 0, evType); return; }
+  if (evType && D.showMan && !courtEdit){ e.preventDefault(); markManAt(phNow(), evType); return; }
   if (e.key === 'Escape'){
     const mOpen = menu.style.display === 'block';
     menu.style.display = 'none'; closeVbPops();
@@ -4907,7 +4930,7 @@ function syncManDerived(){
       if (pOpen != null && e.t > pOpen + 0.1){ practice.push([pOpen, e.t]); pOpen = null; }
     }
   }
-  if (pOpen != null) practice.push([pOpen, D.duration || pOpen]);   // 只有开始没结束：算到片尾
+  if (pOpen != null) practice.push([pOpen, mainHi()]);   // 只有开始没结束：算到主视频片尾（时间轴时间）
   D.mhits = mh; D.audhits = aud; D.nhits = neg;
   D.practice = practice;
   D.manual = rounds.sort((a, b) => a[0] - b[0]);
@@ -4916,7 +4939,8 @@ function syncManDerived(){
 /* 在指定时间标注事件：同位置再按同一个键=撤销，按不同类型的键=改类型 */
 function markManAt(t0, type){
   if (!D.path) return toast('先打开视频');
-  const t = +Math.max(0, Math.min(D.duration || t0, t0)).toFixed(2);
+  const _r = tlRange();
+  const t = +Math.max(_r[0], Math.min(_r[1], t0)).toFixed(2);
   let near = -1, nd = 0.2;
   D.manEvents.forEach((e, i) => {
     const d = Math.abs(e.t - t);
@@ -5200,8 +5224,8 @@ async function loadSignalTrack(){
   try{
     const j = await (await fetch(apiUrl('/api/signal'))).json();
     if (!j) return;
-    D.hits = j.hits || [];
-    D.motion = j.motion || [];
+    D.hits = (j.hits || []).map(p => [TL(p[0]), p[1]]);
+    D.motion = (j.motion || []).map(p => [TL(p[0]), p[1]]);
   }catch(e){}
 }
 /* 「机标击球（画面）」轨道：scene_hit.py 离线分析视频得到的「挥拍速度」曲线。
@@ -5211,8 +5235,9 @@ async function loadVhit(){
   try{
     const j = await (await fetch(apiUrl('/api/vhit'))).json();
     if (!j) return;
-    D.vscore = j.score || [];
-    D.vevents = j.events || [];
+    // 信号缓存按「视频本地时间」存 → 进 D 前统一升到时间轴时间
+    D.vscore = (j.score || []).map(p => [TL(p[0]), p[1]]);
+    D.vevents = (j.events || []).map(e => Array.isArray(e) ? [TL(e[0]), e[1]] : TL(e));
     D.vhitStats = j.stats || {};
     D.vhitHint = j.hint || '';
     rebuildHitConfidence();          // 画面信心 / 综合轨依赖这条曲线
@@ -5392,7 +5417,8 @@ function applyOpen(j){
     clampView();
     video.addEventListener('loadedmetadata', () => {
       video.playbackRate = D.rate;
-      const t0 = Math.min(j.state.time || 0, Math.max(0, j.video.duration - 0.1));
+      // state.time 是时间轴时间；驱动主视频要换回本地时间
+      const t0 = Math.max(0, Math.min(j.video.duration - 0.1, (j.state.time || 0) - OFF0()));
       D.autoSeekTo = t0;                    // 恢复上次的播放位置：不是用户改位置
       setVideoTime(t0);
       D.posReady = true;                    // 播放头已经落到视频上，可以写回去了
@@ -5455,7 +5481,7 @@ async function buildProxy(){
       D.proxyToken = p.token;
       video.src = '/video?token=' + p.token;
       video.addEventListener('loadedmetadata', () => {
-        const t0 = Math.min(D.resumeTime || 0, Math.max(0, D.duration - 0.1));
+        const t0 = Math.max(0, Math.min(D.duration - 0.1, (D.resumeTime || 0) - OFF0()));
         D.autoSeekTo = t0;                    // 恢复上次播放位置：不是用户改位置
         setVideoTime(t0);
         D.posReady = true;
@@ -5597,11 +5623,11 @@ function pollDetect(){
         await loadSignalTrack();     // 上一段的结果从服务端缓存接回来
       } else {
         if (same){
-          if (s.hits.length) D.hits.push(...s.hits);
-          if (s.motion.length) D.motion.push(...s.motion);
+          if (s.hits.length) D.hits.push(...s.hits.map(p => [TL(p[0]), p[1]]));
+          if (s.motion.length) D.motion.push(...s.motion.map(p => [TL(p[0]), p[1]]));
           // 「击球画」：曲线增量追加，峰点由服务端给全量（可能被后续数据补确认）
-          if (s.vhit_score && s.vhit_score.length) D.vscore.push(...s.vhit_score);
-          if (Array.isArray(s.vhit_events)) D.vevents = s.vhit_events;
+          if (s.vhit_score && s.vhit_score.length) D.vscore.push(...s.vhit_score.map(p => [TL(p[0]), p[1]]));
+          if (Array.isArray(s.vhit_events)) D.vevents = s.vhit_events.map(e => Array.isArray(e) ? [TL(e[0]), e[1]] : TL(e));
           // 「人形检测 / 地面活动」实时增量（服务端只发本次新算出的行）
           if (Array.isArray(s.ground)) applyGroundRows(s.ground);
         }
@@ -5905,7 +5931,7 @@ function playRally(g){
   // 方式 4：点某个列表条目 → 当前列表只有这一条
   D.curKind = 'list'; D.curList = [g]; D.curI = 0;
   // 进度原本就在这条里就保持（含重复点同一条）；否则从条目开头播
-  const p = Math.max(0, Math.min(D.duration || 0, phNow() - OFF0()));
+  const p = phNow();
   const inside = p >= g.start - 0.02 && p <= g.end + 0.02;
   playOne(g, inside ? Math.max(g.start, Math.min(g.end, p)) : g.start);
 }
@@ -5918,16 +5944,16 @@ function playOne(g, from){
   D.curI = i;
   if (D.batch && D.batch.list === D.curList) D.batch.i = i;
   // g.start / g.end 已经是「标注时间前后各 +1s」的结果，这里不再额外加余量
-  const a = Math.max(0, from != null ? from : g.start);
+  const a = Math.max(mainLo(), from != null ? from : g.start);
   const aIn = Math.max(g.start, Math.min(g.end, a));
-  const b = Math.min(mainHi(), g.end + OFF0());
-  D.playTo = b;                                  // 项目时间
+  const b = Math.min(mainHi(), g.end);
+  D.playTo = b;                                  // 时间轴时间
   D.playingKey = rallyKey(g);
   seeking = false; seekTarget = null; clearTimeout(seekTimer);
-  seekProject(aIn + OFF0());                     // 回合记的是第一视频时间 → 换成项目时间
+  seekProject(aIn);
   projectPlay();
-  const _tt = g.start + OFF0();
-  if (D.view0 + D.span < _tt || D.view0 > g.end + OFF0()){
+  const _tt = g.start;
+  if (D.view0 + D.span < _tt || D.view0 > g.end){
     const _r = tlRange();
     D.view0 = Math.max(_r[0], Math.min(_r[1] - D.span, _tt - D.span * 0.3));
   }
@@ -5939,7 +5965,7 @@ function playBatch(list){
   if (!list.length) return toast('没有可播放的条目');
   // 方式 3：列表下方「播放」→ 当前列表 = 传入的整份列表（全部或勾选）
   // 尽量维持原当前视频与进度：从维持后的条目/进度继续播，而不是从第一条开头
-  const p = video.currentTime || 0;
+  const p = phNow();
   const next = list.slice();
   const m = remapCurrentVideo(next, p);
   D.curKind = 'list'; D.curList = next; D.curI = m.i;
@@ -5984,7 +6010,7 @@ function restoreCurState(t){
   const dur = Math.max(0, D.duration || 0);
   const whole = () => {
     D.curKind = 'whole';
-    D.curList = [{start: 0, end: dur, duration: dur, _whole: true}];
+    D.curList = [{start: mainLo(), end: mainHi(), duration: D.duration || 0, _whole: true}];
     D.curI = 0;
   };
   // 情况 3/4：按记住的列表原样恢复，但剔除当前已经不存在的回合
@@ -6020,7 +6046,7 @@ function updateListPlayMarker(){
   if (!rows.length) return;
   const it = curItem();
   const active = it && !isWholeItem(it) ? rallyKey(it) : null;
-  const t = Math.max(0, Math.min(D.duration || 0, phNow() - OFF0()));   // 项目时间→第一视频时间
+  const t = phNow();                                    // 标注时间基 = 时间轴时间
   let f = 0;
   if (it && !isWholeItem(it)){
     const d = Math.max(0.001, it.end - it.start);
@@ -6126,7 +6152,7 @@ function openManMenu(t, x, clientX, clientY){
     const d = Math.abs(xOf(e.t) - x);
     if (d < bd){ bd = d; idx = i; }
   });
-  const ct = +Math.max(0, Math.min(D.duration || t, t)).toFixed(2);
+  const ct = +Math.max(tlRange()[0], Math.min(tlRange()[1], t)).toFixed(2);
   menu.innerHTML = '';
   const head = document.createElement('div');
   head.className = 'head';
@@ -6217,8 +6243,8 @@ function cancelCourtMove(){
 function openTrackMenu(i, x, localT, clientX, clientY){
   const tr = D.tracks[i];
   if (!tr) return;
-  // 传进来的是「第一视频本地时间」；场地标定的 t 存的是「该轨本地时间」，先换算
-  localT = localT + OFF0() - (+tr.offset || 0);
+  // 传进来的是「时间轴时间」；场地标定的 t 存的是「该轨本地时间」，先换算
+  localT = localT - (+tr.offset || 0);
   const near = courtFlagNear(tr, x);
   menu.innerHTML = '';
   const head = document.createElement('div');
@@ -6306,7 +6332,7 @@ async function pollClip(){
    之后不再变化（用户 2026-12-08 定）。返回 null 表示按原来的单轨导出。 */
 function clipTracksPayload(t0, t1){
   if (!D.tracks || D.tracks.length < 2) return null;
-  const a = t0 + OFF0(), b = t1 + OFF0();
+  const a = t0, b = t1;                 // 回合时间已是时间轴时间
   const parts = D.tracks.map((tr, i) => ({i, tr}))
     .filter(p => p.tr.on && p.tr.dur > 0 &&
       Math.min(b, (+p.tr.offset || 0) + p.tr.dur) > Math.max(a, +p.tr.offset || 0));
@@ -6420,6 +6446,21 @@ async function copyText(t){
    内部所有标注时间仍然存「第一视频本地时间」，显示/换算时统一 + OFF0。
    tracks[0] 恒为主视频：不可删、只有一条场地标定（2026-12-08 用户定的限制）。 */
 const OFF0 = () => (D.tracks && D.tracks[0] ? (+D.tracks[0].offset || 0) : 0);
+/* ★ 2026-12-08：标注时间基统一为「时间轴时间」。
+   下面两个函数只在「视频本地时间 ↔ 时间轴时间」的边界上用：
+   · 从信号缓存 / 机标作业拿到的行（按视频存）→ TL() 升到时间轴；
+   · 要驱动某条视频（currentTime / seek）→ 减掉该轨 offset（或主轨 OFF0）。 */
+const TL = t => (+t || 0) + OFF0();
+/* 主轨 offset 变了：所有「视频本地时间 → 时间轴」升上来的数据都要按新 offset 重取。
+   state / 项目文件里的事件（人标 / 机标 / 回合）存的是时间轴时间，不跟着动。 */
+function refreshTLData(){
+  if (!D.path) return;
+  D.gdiff = []; _g10 = null; D.gonsets = []; D.gdeads = [];
+  D.vscore = []; D.vevents = [];
+  D.hits = []; D.motion = [];
+  D.specImg = null;
+  Promise.all([loadGround(), loadVhit(), loadSignalTrack(), loadSpec()]).catch(() => {});
+}
 
 /* ★ 项目时间播放头（D.ph）：
    副机位常常比第一视频长得多（比如第一视频 10 分钟、副机位 2 小时），
@@ -6455,8 +6496,10 @@ function seekProject(tt){
    「时间轴独立于所有视频轨道」：时间轴的时间不归任何视频管。
    从这一版起，**播放 / 暂停 / 跳转 / 倍速全部由时钟驱动，包括第一视频**：
    时钟按墙钟推进项目时间 D.ph，主视频与各副轨都按 D.ph 各自定位。
-   唯一不动的是「标注时间基」——机标 / 人标 / 回合仍然记录第一视频本地时间，
-   显示时 +OFF0()（所以拖动第一轨时这些轨道跟着一起移）。
+   唯一不动的是「视频内容轨」（缩略图 / 频谱 / 姿态 / 场地标定）：它们按各轨
+   自己的本地时间 + offset 定位，跟着视频走。
+   ★ 2026-12-08 起「标注时间基」也改成时间轴时间：机标 / 人标 / 回合直接记时间轴，
+   拖动第一轨只移动视频画面，标注不动。
    主视频能连贯播放时，它的 currentTime 与时钟只差几十毫秒，声音仍然由它出；
    播放头离开主视频区间时主画面停在最近的边界帧，副轨继续走。 */
 function mainLo(){ return OFF0(); }
@@ -7606,15 +7649,14 @@ let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
    §2026-12-08 夜：图标顺序改成「眼睛 → 喇叭 → 垃圾桶 → 对齐」，总宽不变，nameX 由
    trkCtrlRects() 统一给，别再各处另算。 */
 const PADL = 192, PADR = 10, LABX = 20, TRKX = LABX + 12, CHK = 11;
-/* t 是「第一视频本地时间」；D.view0 是「时间轴时间」。两者差一个 OFF0（主轨偏移）。
-   这样既能画标注（老代码全用第一视频时间），又能让主轨自己左右挪。 */
-const xOf = t => PADL + (t + OFF0() - D.view0) / D.span * (W - PADL - PADR);
-const tOf = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span - OFF0();
-/* ★ 轨道区用的是「时间轴时间」（= 该轨 offset + 轨内时间），与第一视频无关；
-   而 xOf/tOf 吃的是「第一视频本地时间」。两者差一个 OFF0，主轨一旦被拖动就会错位，
-   所以轨道区一律走 xT/tT。 */
+/* ★ 2026-12-08 起：**标注时间基 = 时间轴时间**。
+   所有事件（人标回合/击球/球落、机标回合/击球/球落、发球画/死球画、击球画）
+   在 D 里存的就是时间轴时间，与第一视频无关；主轨拖动只移动视频，不移动标注。
+   xOf/tOf 是老名字（以前吃第一视频本地时间），现在与 xT/tT 完全等价，保留只为少改调用点。 */
 const xT = tt => PADL + (tt - D.view0) / D.span * (W - PADL - PADR);
 const tT = x => D.view0 + (x - PADL) / Math.max(1, W - PADL - PADR) * D.span;
+const xOf = t => xT(t);
+const tOf = x => tT(x);
 
 /* 轨道几何：人标轨道在最上端、高度加倍（勾选「人标」时显示）；
    「机标」轨道紧跟其后，同样高度加倍：上半部发球画/死球画，下半部击球声。
@@ -7881,9 +7923,9 @@ function drawMixLane(lane){
   // 检测中还没成为正式片段的进行中回合：浅红虚线框
   const live = (D.det && D.det.running) ? D.det.live : null;
   if (live){
-    const covered = D.auto.some(g => Math.min(g.end, live.end) - Math.max(g.start, live.start) > 0.15);
+    const covered = D.auto.some(g => Math.min(g.end, live.end + OFF0()) - Math.max(g.start, live.start + OFF0()) > 0.15);
     if (!covered && live.end > live.start){
-      const xa = Math.max(xOf(live.start), PADL), xb = Math.min(xOf(live.end), W - PADR);
+      const xa = Math.max(xOf(live.start + OFF0()), PADL), xb = Math.min(xOf(live.end + OFF0()), W - PADR);
       if (xb > xa){
         ctx.fillStyle = 'rgba(255,104,104,.18)';
         ctx.fillRect(xa, lane.y, Math.max(1, xb - xa), lane.h);
@@ -8020,7 +8062,8 @@ function drawPoseExpLane(lane, i){
     for (const q of sig) if (q[1] > maxS) maxS = q[1];
     let started = false, lastX = null;
     ctx.beginPath();
-    for (const [t, v] of sig){
+    for (const [t0v, v] of sig){
+      const t = t0v + OFF0();              // 腕速信号是视频本地时间
       if (t < t0 || t > t1) continue;
       const x = xOf(t);
       const y = bot - Math.min(1, v / maxS) * (bot - top);
@@ -8038,8 +8081,9 @@ function drawPoseExpLane(lane, i){
     const tr = ensureVariantTracks(m.key);
     let nBad = 0;
     const badCols = new Set();
-    const tEnd = (D.pexp && D.pexp.t1) ? D.pexp.t1 : 10;
-    for (const [t, , viol] of ((tr && tr.foot) || [])){
+    const tEnd = ((D.pexp && D.pexp.t1) ? D.pexp.t1 : 10) + OFF0();
+    for (const [t0v, , viol] of ((tr && tr.foot) || [])){
+      const t = t0v + OFF0();              // 脚点数据是视频本地时间
       if (t > tEnd) break;
       if (!viol) continue;
       nBad++;
@@ -8056,7 +8100,7 @@ function drawPoseExpLane(lane, i){
   const cols = new Map();
   const maxN = 4;
   for (const row of list){
-    const t = row[0];
+    const t = row[0] + OFF0();             // 人形检测数据是视频本地时间
     if (t < t0 || t > t1) continue;
     cols.set(Math.round(xOf(t)), (row[1] || []).length);
   }
@@ -8109,7 +8153,7 @@ function drawFixLane(lane, k){
     ctx.beginPath();
     let started = false;
     for (let j = 0; j < o.t.length; j++){
-      const t = o.t[j];
+      const t = o.t[j] + OFF0();          // 脚点数据是视频本地时间 → 时间轴
       if (t < t0 || t > t1) continue;
       const a = arr[j];
       if (!a){ started = false; continue; }
@@ -8205,10 +8249,12 @@ function drawSpecLane(lane){
   ctx.fillRect(PADL, lane.y, Math.max(0, W - PADL - PADR), lane.h);
   if (!D.specImg || !(D.specDur > 0)) return;
   const dur = D.specDur, IW = D.specImg.width, IH = D.specImg.height;
-  const t0 = Math.max(0, D.view0), t1 = Math.min(dur, D.view0 + D.span);
+  // 频谱图按主视频本地时间生成；视图是时间轴时间 → 先换回本地再取像素
+  const off = OFF0();
+  const t0 = Math.max(0, D.view0 - off), t1 = Math.min(dur, D.view0 + D.span - off);
   if (t1 <= t0) return;
   const sx = t0 / dur * IW, sw = Math.max(1, (t1 - t0) / dur * IW);
-  const dx = xOf(t0), dw = Math.max(1, xOf(t1) - xOf(t0));
+  const dx = xT(t0 + off), dw = Math.max(1, xT(t1 + off) - xT(t0 + off));
   ctx.save();
   ctx.beginPath(); ctx.rect(PADL, lane.y, W - PADL - PADR, lane.h); ctx.clip();
   ctx.drawImage(D.specImg, sx, 0, sw, IH, dx, lane.y, dw, lane.h);
@@ -8276,7 +8322,8 @@ function draw(){
     }
     ctx.strokeStyle = 'rgba(245,197,24,.14)'; ctx.lineWidth = 6;
     for (const [a0, b0] of ranges){
-      const a = Math.max(a0, D.view0), b = Math.min(b0, D.view0 + D.span);
+      // 作业的扫描段是「视频本地时间」→ 升到时间轴再画
+      const a = Math.max(TL(a0), D.view0), b = Math.min(TL(b0), D.view0 + D.span);
       if (!(b > a)) continue;
       const xa = xOf(a), xb = xOf(b);
       ctx.save();
@@ -8304,20 +8351,20 @@ function draw(){
   for (const lane of G.px){
     const i = lane.idx;
     laneCached('px' + i, lane,
-      [i, D.view0, D.span, D.duration, D.pexp, D.pexpWrist, D.vtracks, DBG.pose[i]],
+      [i, D.view0, D.span, D.duration, OFF0(), D.pexp, D.pexpWrist, D.vtracks, DBG.pose[i]],
       () => drawPoseExpLane(lane, i));
   }
   for (const lane of (G.fix || [])){
     const k = lane.k;
     laneCached('fix' + k, lane,
-      [k, D.view0, D.span, D.duration, D.pexp, D.vtracks, D.vfix, DBG.fix[k], DBG.fix.join(), DBG.pose],
+      [k, D.view0, D.span, D.duration, OFF0(), D.pexp, D.vtracks, D.vfix, DBG.fix[k], DBG.fix.join(), DBG.pose],
       () => drawFixLane(lane, k));
   }
   laneCached('gdiff', G.gdiff,
     [D.view0, D.span, D.duration, D.gdiff, (D.gdiff || []).length, DBG.diff],
     () => drawGroundLane(G.gdiff, '地面活动（帧差）', D.gdiff, '#3b82f6'));
   laneCached('spec', G.spec,
-    [D.view0, D.span, D.duration, D.specImg, D.specDur], () => drawSpecLane(G.spec));
+    [D.view0, D.span, D.duration, OFF0(), D.specImg, D.specDur], () => drawSpecLane(G.spec));
 
   // 机标数据轨道的进展位置（不再画随播放走的播放头）。
   // 必须画在轨道背景之后：轨道底色是灰色，先画会被盖住。
@@ -8329,8 +8376,9 @@ function draw(){
   ];
   for (const [pt, lane, col] of marks){
     if (pt == null || !lane || !(pt > 0)) continue;
-    if (!(pt >= D.view0 - 0.5 && pt <= D.view0 + D.span + 0.5)) continue;
-    const xe = xOf(pt);
+    const tt = TL(pt);                       // 作业进度是视频本地时间
+    if (!(tt >= D.view0 - 0.5 && tt <= D.view0 + D.span + 0.5)) continue;
+    const xe = xOf(tt);
     ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
     ctx.beginPath(); ctx.moveTo(xe, lane.y - 2); ctx.lineTo(xe, lane.y + lane.h + 2); ctx.stroke();
     ctx.setLineDash([]);
@@ -8518,6 +8566,8 @@ cv.addEventListener('pointerup', e => {
     dragging = false;
     try { cv.releasePointerCapture(e.pointerId); } catch(_) {}
     if (d.moved >= 3){
+      // 轨道被挪动：从信号缓存升到时间轴的那批数据要按新 offset 重取
+      if (d.i === 0) refreshTLData();
       clampView(); applyLayout(); saveTracksSoon(80); draw();
       return;
     }
@@ -8611,8 +8661,8 @@ function maybeSkipIdle(force){
   if (Date.now() - D.lastSeekAt < 700) return;   // 刚手动拖过，先顺着用户
   const rs = effectiveRallies();
   if (!rs.length) return;
-  // 回合时间记的是第一视频时间；播放头是项目时间，换算回来再比
-  const t = Math.max(0, Math.min(D.duration || 0, phNow() - OFF0()));
+  // 回合时间与播放头都是时间轴时间，直接比
+  const t = phNow();
   if (inAnyRally(t, rs)){ D.userSeekHold = false; return; }
   // 用户刚手动把播放头放到回合间（比如拖到 0 秒）：先按用户的位置走，
   // 等播放进入某个回合后再恢复「跳过回合间」，避免拖到 0 秒立刻被弹到第一个回合。
@@ -8621,8 +8671,8 @@ function maybeSkipIdle(force){
   if (!next) return;                             // 后面没有回合了，正常播完
   if (next.start - t < 0.2) return;
   D.lastSeekAt = Date.now();
-  D.autoSeekTo = Math.max(0, next.start - 0.02);   // 跳过回合间是程序行为，不算用户改位置
-  setVideoTime(D.autoSeekTo);
+  D.autoSeekTo = Math.max(0, next.start - 0.02 - OFF0());   // 跳过回合间是程序行为，不算用户改位置（seeked 比本地时间）
+  seekProject(next.start - 0.02);
   if (t < D.view0 || t > D.view0 + D.span)
     D.view0 = Math.max(0, Math.min(Math.max(0, D.duration - D.span), next.start - D.span * 0.1));
   syncTimeBar(); draw();
@@ -8766,9 +8816,9 @@ function saveSoon(force){
   // auto / detectedUntil 由服务端维护（检测作业与清空接口），前端只记播放位置，
   // 避免多个标签页互相覆盖检测结果
   const body = {viewStart: D.view0, viewSpan: D.span, path: D.path, ui: collectUI()};
-  const t = video.currentTime || 0;
+  const t = phNow();                       // 时间轴时间（标注时间基）
   // 播放头还没恢复到位（D.posReady=false）时不要发 time，不然会把项目里的进度擦成 0
-  if (D.posReady || t > 0.05) body.time = t;
+  if (D.posReady || t > 0.05) body.time = +t.toFixed(2);
   fetch('/api/state', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify(body)})
     .catch(() => {});
@@ -8781,8 +8831,8 @@ window.addEventListener('beforeunload', () => {
   saveCurState();
   try{
     const b = {viewStart: D.view0, viewSpan: D.span, path: D.path, ui: collectUI()};
-    const t = video.currentTime || 0;
-    if (D.posReady || t > 0.05) b.time = t;
+    const t = phNow();                       // 时间轴时间
+    if (D.posReady || t > 0.05) b.time = +t.toFixed(2);
     navigator.sendBeacon('/api/state', new Blob([JSON.stringify(b)],
       {type: 'application/json'}));
   }catch(e){}
