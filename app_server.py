@@ -1024,6 +1024,14 @@ ANNOT_FIELDS = (
     'shoe_cont', 'shoe_burst', 'footstep', 'vhit_manual',
     'auto', 'auto_hits', 'auto_lands', 'auto_shoe_cont', 'auto_shoe_burst', 'auto_footstep',
     'detectedUntil', 'coverage', 'coverage_motion', 'coverage_seg', 'court')
+# 删掉第一轨、第二轨接替成为主视频时，哪些字段要跟着搬过去（2026-12-08 用户要求）。
+# 只搬「人标 + 时间轴现场」：它们存的是时间轴时间，跟谁当主视频无关。
+# 机标（auto / coverage / detectedUntil…）是那条视频自己的声音和画面算出来的，
+# 留在原视频的状态条目里（没删），新主视频从头扫 —— 否则两条机位的机标会混在一起。
+CARRY_ON_MAIN_SWITCH = (
+    'time', 'viewStart', 'viewSpan',
+    'manual', 'hits', 'neg_hits', 'hits_audible', 'landings', 'man_events',
+    'shoe_cont', 'shoe_burst', 'footstep', 'vhit_manual')
 
 
 def project_info():
@@ -2718,6 +2726,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_project_rename(b)
         if u.path == '/api/state':
             return self.api_save_state(b)
+        if u.path == '/api/track/remove':
+            return self.api_track_remove(b)
         if u.path == '/api/detect/start':
             return self.api_detect_start(b)
         if u.path == '/api/detect/playhead':
@@ -3806,6 +3816,76 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'cancelled': False, 'error': '读不了这个视频：%s' % str(e)[:160]})
         return self._json(dict(cancelled=False, path=path, name=os.path.basename(path),
                                token=token_for(path), video=info))
+
+    def api_track_remove(self, b):
+        """删掉一条视频轨道。删第一轨时，第二轨顺位继承成为新的主视频（用户 2026-12-08 要求）。
+
+        为什么只有第一轨要走服务端：主视频是「这个项目的身份」——项目文件里的 main、
+        app_state 的 key、sig/ 下的信号缓存、机标作业全都按它的路径走。换主视频等于换身份：
+        人标要搬到新 identity 下，PROJECT / __last__ / 项目文件都要一起改。
+        第二轨及之后删起来只是数组少一项，前端 saveTracks 就够，不必走这里。
+
+        时间基：标注存的是**时间轴时间**，跟「谁当主视频」无关，所以人标一个字不用动，
+        搬过去就直接落在原处（前提是两机位已经按声音对齐过，否则本来就错位）。
+        """
+        old = self._b_path(b)
+        try:
+            i = int(b.get('i') if b.get('i') is not None else 0)
+        except (TypeError, ValueError):
+            i = 0
+        if not old or not os.path.isfile(old):
+            return self._json({'ok': False, 'error': '没有打开视频'}, 400)
+        if i != 0:
+            return self._json({'ok': False,
+                               'error': '只有第一轨需要服务端处理；其余轨道前端自己删'}, 400)
+        old = os.path.abspath(old)
+        st_old = get_state(old)
+        trs = [dict(t) for t in normalize_tracks(st_old, old)]
+        if len(trs) < 2:
+            return self._json({'ok': False, 'error': '只有一条视频轨道，删掉就没有画面了'}, 400)
+        new_main = os.path.abspath(trs[1]['path'])
+        if os.path.normcase(new_main) == os.path.normcase(old):
+            return self._json({'ok': False, 'error': '第二轨和第一轨是同一个文件'}, 400)
+        if not os.path.isfile(new_main):
+            return self._json({'ok': False,
+                               'error': '第二轨的视频文件找不到了：%s' % trs[1]['path']}, 400)
+        # 原主视频的机标作业先停（它扫的是那条片子，主视频换掉之后没人看它了）
+        self._kill_job_of(old)
+        try:
+            off_gap = float(trs[1].get('offset') or 0.0) - float(trs[0].get('offset') or 0.0)
+        except (TypeError, ValueError):
+            off_gap = 0.0
+        rest = trs[1:]
+        st_new = get_state(new_main)
+        with STATE_LOCK:
+            for f in CARRY_ON_MAIN_SWITCH:
+                if f in st_old:
+                    v = st_old[f]
+                    st_new[f] = list(v) if isinstance(v, list) else v
+            st_new['tracks'] = rest
+            st_new['_timebase'] = TIMEBASE
+            st_new['ui'] = st_old.get('ui') or st_new.get('ui') or {}
+            st_new['court'] = ((rest[0].get('courts') or [{}])[0].get('court')
+                               if (rest[0].get('courts') or []) else None)
+            st_new['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            # 原主视频从此只是「一条普通轨道」：轨道表收缩成它自己，
+            # 不然它的状态里还留着别的机位，以后单独打开这部片子会冒领轨道
+            st_old['tracks'] = [trs[0]]
+        normalize_tracks(st_new, new_main)
+        with PROJ_LOCK:
+            is_proj = bool(PROJECT['main']) and \
+                os.path.normcase(os.path.abspath(PROJECT['main'])) == os.path.normcase(old)
+            if is_proj:
+                PROJECT['main'] = new_main
+        if is_proj:
+            project_remember()
+        save_state()
+        out = self._open_video(new_main, seed=False)
+        if is_proj:
+            project_write(force=True)     # 项目文件的 main 也要跟着改，否则刷新又回到旧主视频
+        out['removed'] = trs[0].get('name') or os.path.basename(old)
+        out['align_offset'] = round(off_gap, 3)
+        return self._json(out)
 
     def api_thumb(self, q):
         """时间轴缩略图：取某时刻一帧，缩到宽 w，落盘缓存后直接回 JPEG。"""

@@ -14,8 +14,6 @@
   header{flex:none;display:flex;align-items:baseline;gap:14px;padding:8px 14px;
          border-bottom:1px solid var(--line);background:var(--panel)}
   header h1{font-size:15px;margin:0;font-weight:600}
-  #vname{color:var(--dim);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #vname b{color:var(--fg);font-weight:600}
   main{flex:1;display:flex;min-height:0}
   #left{flex:1;display:flex;flex-direction:column;min-width:0}
   #stage{flex:1;min-height:0;background:#000;position:relative;display:flex;
@@ -323,7 +321,6 @@
 <header>
   <h1>羽毛球视频回合自动检测</h1>
   <span id="projName">未打开项目</span>
-  <span id="vname"></span>
 </header>
 
 <!-- 菜单条：文件 / 人标 / 机标 / debug。
@@ -623,9 +620,10 @@ const D = {
   manual: [], auto: [], manEvents: [], showMan: false,
   view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
   tlFold: false,      // 时间轴折叠（收起所有轨道，只留标题栏；见 applyTlFold）
-  vbtn: [],           // 「视频」标题行上「+」小按钮的命中矩形（每次重绘重建）
+  vbtn: [],           // 「视频」标题行上「+」/「偏移调整」的命中矩形（每次重绘重建）
   vname: [],          // 视频轨道名的命中矩形（名字被「…」截断时 hover 显示全名，见 vnameAt）
-  vhover: null,       // 鼠标停在「+」上（'+' / null）
+  vhover: null,       // 鼠标停在哪颗标题行小按钮上（'+' / '偏移调整' / null）
+  offAdj: false,      // 「偏移调整」：勾上才允许左右拖动轨道改偏移（防止误拖；每次开项目重置为不勾）
   trkHot: null,       // 鼠标停在哪条轨道的哪个图标上（{kind,i} / null，见 trackCtrlHit）
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
   detStopped: false,  // 用户点过「终止」→ 结束提示不要写成「检测完成」
@@ -3708,13 +3706,21 @@ function loupeGeom(clientX, clientY){
   const sy = Math.round(Math.max(0, Math.min(vh - sh, vy - sh / 2)));
   return {src, vw, vh, size, vx, vy, sw, sh, sx, sy, scale: size / sw};
 }
+/* 放大镜上一次的指针位置 + 已经画进去的那一帧（源元素的 currentTime）。
+   播放中要按这个位置每帧重画，见 loupeFrameLoop。 */
+const LOUPE = {pt: null, t: null, src: null};
 function drawLoupe(clientX, clientY){
+  LOUPE.pt = [clientX, clientY];
   const g = loupeGeom(clientX, clientY);
   if (!g){ loupeCv.style.display = 'none'; return; }
   const {src, vw, vh, size, vx, vy, sx, sy, sw, sh, scale} = g;
   const dpr = window.devicePixelRatio || 1;
-  loupeCv.width = Math.round(size * dpr); loupeCv.height = Math.round(size * dpr);
-  loupeCv.style.width = size + 'px'; loupeCv.style.height = size + 'px';
+  const bw = Math.round(size * dpr);
+  // 尺寸没变就别重设：设 width 会清空并重建画布缓冲，播放中每帧都设会白烧一次分配
+  if (loupeCv.width !== bw || loupeCv.height !== bw){
+    loupeCv.width = bw; loupeCv.height = bw;
+    loupeCv.style.width = size + 'px'; loupeCv.style.height = size + 'px';
+  }
   loupeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   // 放大镜是拿来「对像素」的：关掉插值，放大后能看清线到底几像素宽、黄点压在哪一像素上。
   // 开着平滑时，远处 2~3 px 的细线会被糊成一片灰，看不出吸附得正不正。
@@ -3725,6 +3731,7 @@ function drawLoupe(clientX, clientY){
     // 副轨还没解码出画面（preload=metadata）：这一下先不显示，别抛异常
     loupeCv.style.display = 'none'; return;
   }
+  LOUPE.t = src.currentTime; LOUPE.src = src;   // 记下画进去的是哪一帧
   courtData.lines.forEach((l, li) => {
     const a = [(l.p1[0] * vw - sx) * scale, (l.p1[1] * vh - sy) * scale];
     const b = [(l.p2[0] * vw - sx) * scale, (l.p2[1] * vh - sy) * scale];
@@ -4090,6 +4097,16 @@ $('stage').addEventListener('pointerleave', () => { if (MAG.on) magHide(); });
   if (MAG.on && MAG.pt) drawMag(MAG.pt[0], MAG.pt[1]);
   requestAnimationFrame(magFrameLoop);
 })();
+/* 场地标定的放大镜同样要跟播放刷新：以前它只在 pointermove/pointerdown 里重画，
+   鼠标一停（对端点时基本都是停着的）镜里就冻在停下那一帧，视频继续播也不变。
+   这里按上一次指针位置重画；源画面没换帧（暂停 / 同一帧内 rAF 跑了两次）就跳过。 */
+(function loupeFrameLoop(){
+  if (courtEdit && LOUPE.pt){
+    const src = courtTargetEl();
+    if (src !== LOUPE.src || src.currentTime !== LOUPE.t) drawLoupe(LOUPE.pt[0], LOUPE.pt[1]);
+  }
+  requestAnimationFrame(loupeFrameLoop);
+})();
 function courtInfoText(){
   const el = $('courtInfo');
   if (!el) return;                       // 标定浮条可能还没建好
@@ -4152,7 +4169,7 @@ function setCourtEdit(on){
   }
   roiCv.style.pointerEvents = courtEdit ? 'auto' : 'none';
   roiCv.style.cursor = courtEdit ? 'move' : 'default';
-  if (!courtEdit) loupeCv.style.display = 'none';
+  if (!courtEdit){ LOUPE.pt = null; loupeCv.style.display = 'none'; }
   courtInfoText();
   // 进出都重排：进 = 铺满窗口的原片；出 = 回到时间轴上的多机位排版（按新裁剪框）
   applyLayout();
@@ -4358,7 +4375,7 @@ roiCv.addEventListener('pointerup', e => {
   // 真正改标定的是 courtSave()，缓存在那里统一作废。
   saveCourtSoon();
 });
-roiCv.addEventListener('pointerleave', () => { loupeCv.style.display = 'none'; });
+roiCv.addEventListener('pointerleave', () => { LOUPE.pt = null; loupeCv.style.display = 'none'; });
 /* ---------- 右键菜单（只在标定中）：加线 / 改名 / 删除 ----------
    以前的菜单是「线的类别：左边线/右边线/…」，用户 2026-12-08 要求全部去掉：
    线怎么用就怎么看，分类那套不再暴露在界面上。 */
@@ -5388,8 +5405,6 @@ function applyOpen(j){
   try{ manSaved = localStorage.getItem('tl.manMode') === '1'; }catch(_){}
   setManMode(manSaved);
   $('empty').style.display = 'none';
-  $('vname').innerHTML = '<b>' + escapeHtml(j.name) + '</b> · ' + fmt(j.video.duration) +
-    ' · ' + (j.video.width || '?') + '×' + (j.video.height || '?') + ' · ' + (j.video.vcodec || '');
   // 恢复「当前列表 / 当前视频」的记忆；从未播放过时缺省情况 1（整个视频）
   restoreCurState(j.state.time || 0);
   // 项目里记的界面现场（开关 / 速度 / 音量 / 当前列表 / 当前条目）盖在上面 —— 项目优先
@@ -6299,14 +6314,14 @@ function openTrackMenu(i, x, localT, clientX, clientY){
     addCourtAt(i, localT);
   };
   menu.appendChild(add);
-  if (i > 0){
-    const sep2 = document.createElement('div'); sep2.className = 'sep';
-    menu.appendChild(sep2);
-    const del2 = document.createElement('div');
-    del2.textContent = '✕ 移除这条轨道（不删文件）';
-    del2.onclick = ev => { ev.stopPropagation(); menu.style.display = 'none'; trackRemove(i); };
-    menu.appendChild(del2);
-  }
+  const sep2 = document.createElement('div'); sep2.className = 'sep';
+  menu.appendChild(sep2);
+  const del2 = document.createElement('div');
+  del2.textContent = (i === 0 && D.tracks.length > 1)
+    ? '✕ 删除这条轨道 · 让第二轨接替成为第一视频'
+    : '✕ 移除这条轨道（不删文件）';
+  del2.onclick = ev => { ev.stopPropagation(); menu.style.display = 'none'; trackRemove(i); };
+  menu.appendChild(del2);
   menu.style.display = 'block';
   const rect = menu.getBoundingClientRect();
   menu.style.left = Math.min(clientX, window.innerWidth - rect.width - 8) + 'px';
@@ -7181,11 +7196,11 @@ function drawThumbs(tr, ln, xa, xb){
 }
 
 /* ---------- 时间轴上的视频节：绘制 ---------- */
-/* 「视频」标题行右侧的小按钮「+」（加轨）：画在画布上（原来是标题栏里的 HTML 按钮，
-   2026-12-08 挪进视频节）。命中矩形每次重绘写进 D.vbtn，见 vbtnAt。
-   §2026-12-08 晚：「对齐」从这里挪到每条轨道自己的左栏（按哪条就对齐哪条），
-   标题行只剩一个「+」。 */
-function tlMiniBtn(hits, x, y, label, tip, dis){
+/* 「视频」标题行右侧的小按钮（加轨 / 偏移调整开关）：画在画布上（原来是标题栏里的 HTML
+   按钮，2026-12-08 挪进视频节）。命中矩形每次重绘写进 D.vbtn，见 vbtnAt。
+   §2026-12-08 晚：「对齐」从这里挪到每条轨道自己的左栏（按哪条就对齐哪条）。
+   §2026-12-08 夜：「+」右边加「偏移调整」勾选框——不勾时轨道拖不动（防误拖）。 */
+function tlMiniBtn(hits, x, y, label, tip, dis, kind){
   ctx.font = '10.5px "Segoe UI",sans-serif';
   const w = Math.round(ctx.measureText(label).width + 12), h = 15;
   const hot = !dis && D.vhover === label;      // 鼠标停在这颗按钮上：亮一点（pointermove 里置）
@@ -7198,7 +7213,35 @@ function tlMiniBtn(hits, x, y, label, tip, dis){
   ctx.fillStyle = dis ? '#5b6878' : '#e6edf3';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, x + 6, y + h / 2 + .5);
-  hits.push({x, y, w, h, label, tip, dis});
+  hits.push({x, y, w, h, label, tip, dis, kind: kind || 'add'});
+  return w;
+}
+/* 标题行上的勾选框（方框 + 文字）：勾上 = 允许拖轨道，不勾 = 只当单击定位。
+   y 与「+」按钮同高（h=15），方框在竖直中线偏下 0.5 px，视觉上跟文字对齐。 */
+function tlCheckBtn(hits, x, y, label, on, tip){
+  ctx.font = '10.5px "Segoe UI",sans-serif';
+  const bw = 11, bh = 11, by = y + 2;
+  const hot = D.vhover === label;
+  ctx.fillStyle = on ? '#1d3a2c' : (hot ? '#2f3844' : '#1c222a');
+  ctx.strokeStyle = on ? '#3ee08f' : (hot ? '#4d5b6b' : '#3a4552'); ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x + .5, by + .5, bw, bh, 2.5);
+  else ctx.rect(x + .5, by + .5, bw, bh);
+  ctx.fill(); ctx.stroke();
+  if (on){                                     // 对勾
+    ctx.strokeStyle = '#8ef2c0'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 3.0, by + 5.6);
+    ctx.lineTo(x + 5.0, by + 8.0);
+    ctx.lineTo(x + 9.2, by + 3.2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = on ? '#dff7ea' : (hot ? '#cfd8e3' : '#8b97a6');
+  ctx.textBaseline = 'middle';
+  const tx = x + bw + 5;
+  ctx.fillText(label, tx, y + 7.5);
+  const w = bw + 5 + ctx.measureText(label).width;
+  hits.push({x: x - 1, y: y - 1, w: w + 2, h: 17, label, tip, dis: false, kind: 'offadj'});
   return w;
 }
 function vbtnAt(x, y){
@@ -7226,15 +7269,15 @@ function trkHot(i, kind){
 }
 /* 左栏控件的位置：画图和命中都用这一份，免得两边各算一套越走越偏。
    2026-12-08 晚：顺序按用户要求改成「眼睛 → 喇叭 → 垃圾桶 → 对齐」。
-   主轨没有「垃圾桶 / 对齐」两颗图标，但**位置照样留空**——不然主轨后的名字会往左跳，
-   几行轨道竖着看就对不齐了。 */
+   2026-12-08 夜：垃圾桶**所有轨道都有**（用户要求第一轨也能删，第二轨顺位继承成新的第一视频）；
+   只有「对齐」仍然只给副轨（对齐的参照系就是第一轨）。位置照旧留空，几行竖着看还对得齐。 */
 function trkCtrlRects(i){
   let x = TRKX;
   const r = {chk: [x, EYE_W]};
   x += EYE_W + 4;
   r.mute = [x, MUTE_W];
   x += MUTE_W + 4;
-  if (i > 0) r.del = [x, DEL_W];
+  r.del = [x, DEL_W];
   x += DEL_W + 3;
   if (i > 0) r.align = [x, ALN_W];
   x += ALN_W;                      // 无额外间隔：图标框内右侧本来就有 ~2 px 余白
@@ -7350,11 +7393,13 @@ function drawVideoLanes(G){
   const vy = G.vtitle.y + 8;
   ctx.fillStyle = '#8b97a6';
   ctx.fillText('视频', LABX, vy);
-  // 「视频」右边紧跟「+」（加轨）；「对齐」在每条轨道自己的左栏里
+  // 「视频」右边紧跟「+」（加轨）和「偏移调整」勾选框；「对齐」在每条轨道自己的左栏里
   let vx = LABX + ctx.measureText('视频').width + 9;
   const vy0 = vy - 7;
-  tlMiniBtn(D.vbtn, vx, vy0, '+',
-        '加入一条视频轨道：在运行服务的这台电脑上选文件', false);
+  const wPlus = tlMiniBtn(D.vbtn, vx, vy0, '+',
+        '加入一条视频轨道：在运行服务的这台电脑上选文件', false, 'add');
+  tlCheckBtn(D.vbtn, vx + wPlus + 9, vy0, '偏移调整', !!D.offAdj,
+        '勾上后才允许左右拖动视频轨道改偏移（不勾时拖不动，避免误动）');
 
   for (const ln of G.tracks){
     const tr = D.tracks[ln.i];
@@ -7373,11 +7418,10 @@ function drawVideoLanes(G){
     // 眼睛：睁眼=参与播放，闭眼=隐藏（原来是勾选框）
     drawEyeIcon(R.chk[0], cy - EYE_H / 2, tr.on, trkHot(ln.i, 'chk'));
     drawMuteIcon(R.mute[0], cy, tr.muted, trkHot(ln.i, 'mute'));
-    // 垃圾桶 + 对齐只给非主轨
-    if (R.del){
-      drawDelIcon(R.del[0], cy, trkHot(ln.i, 'del'));
+    // 垃圾桶：所有轨道都有（删第一轨 = 第二轨接替）；「对齐」只给副轨
+    drawDelIcon(R.del[0], cy, trkHot(ln.i, 'del'));
+    if (R.align)
       drawAlignIcon(R.align[0], cy - ALN_H / 2, trkHot(ln.i, 'align'), D.alignBusy === ln.i);
-    }
     let cx = R.nameX;
     // 名字：栏宽放不下时用「…」截断，命中矩形记进 D.vname，hover 显示全名
     ctx.fillStyle = ln.i === 0 ? '#e6edf3' : '#cfd8e3';
@@ -7564,23 +7608,67 @@ async function trackPick(){
   saveTracksSoon(60);
   toast('已加入 ' + tr.name + '（' + fmt(tr.dur) + '）。拖动它，或点它左边那颗对齐图标放到正确位置', 5000);
 }
-function trackRemove(i){
-  if (i <= 0) return;
-  const tr = D.tracks[i];
+let _trkDelAt = 0;
+async function trackRemove(i){
+  /* 左栏图标有 pointerdown 和 pointerup 两条处理路径，同一次点击会进来两次
+     （旧版删副轨时就可能一口气删掉两条）→ 400 ms 内的重复调用直接忽略。 */
+  if (Date.now() - _trkDelAt < 400) return;
+  _trkDelAt = Date.now();
+  const tr = D.tracks && D.tracks[i];
   if (!tr) return;
   // 删轨会连带删掉这条轨道上的标定，先问一句（不删文件，但标定重建要花时间）
   const cs = (tr.courts || []).length;
-  if (!confirm('删除轨道「' + tr.name + '」？\n\n视频文件不会删，只从项目里移除这条轨道。' +
-               (cs ? '\n这条轨道上的 ' + cs + ' 个场地标定会一起删掉。' : ''))) return;
-  D.tracks.splice(i, 1);
-  D.layoutLock = null;
-  if ((D.courtTrack || 0) >= D.tracks.length) D.courtTrack = 0;
-  if (D.courtPick && D.courtPick.i >= D.tracks.length) D.courtPick = {i: 0, k: -1};
-  syncTrackEls();
-  fitCanvas();
-  applyLayout();
-  saveTracksSoon(60);
-  toast('已移除 ' + tr.name + '（文件没有删）', 3000);
+  if (i > 0){
+    if (!confirm('删除轨道「' + tr.name + '」？\n\n视频文件不会删，只从项目里移除这条轨道。' +
+                 (cs ? '\n这条轨道上的 ' + cs + ' 个场地标定会一起删掉。' : ''))) return;
+    D.tracks.splice(i, 1);
+    D.layoutLock = null;
+    if ((D.courtTrack || 0) >= D.tracks.length) D.courtTrack = 0;
+    if (D.courtPick && D.courtPick.i >= D.tracks.length) D.courtPick = {i: 0, k: -1};
+    syncTrackEls();
+    fitCanvas();
+    applyLayout();
+    saveTracksSoon(60);
+    toast('已移除 ' + tr.name + '（文件没有删）', 3000);
+    return;
+  }
+  /* ★ 2026-12-08 夜（用户要求）：第一轨也能删，第二轨**顺位继承**成为新的第一视频。
+     主视频是「项目身份」—— 服务端项目文件里的 main、app_state 的 key、sig/ 下的信号缓存、
+     机标作业全按它的路径走，所以整套搬迁必须由服务端做；这里只负责问清楚，
+     然后拿回和「打开视频」完全一样的整份 payload，走 afterOpenCommon() 重新装一遍
+     （和换项目同一条路，不会出现「一半是新片一半是旧片」的中间状态）。 */
+  if (D.tracks.length < 2) return toast('只有一条视频轨道，删掉就没有画面了', 3200);
+  const nxt = D.tracks[1];
+  const offGap = (+nxt.offset || 0) - (+tr.offset || 0);
+  const nCs = (nxt.courts || []).length;
+  if (!confirm('删除第一视频轨道「' + tr.name + '」？\n\n' +
+      '第二轨「' + nxt.name + '」会接替成为新的第一视频，两个视频文件都不会删。\n\n' +
+      '· 人标（回合 / 击球 / 球落 / 脚步 / 人标事件）存的是「时间轴时间」，原样保留；\n' +
+      '· 机标（自动击球 / 自动回合 / 扫描进度）属于这条视频自己，不跟过去 —— 新第一视频要重新机标；\n' +
+      '· 两条轨道起点相差 ' + (offGap >= 0 ? '+ ' : '− ') + fmt(Math.abs(offGap)) +
+        '，没对齐过的话人标就会整体偏这么多（可先用副轨左边的「对齐」图标对齐）。' +
+      (nCs > 1 ? '\n\n注意：第二轨有 ' + nCs + ' 个场地标定，接替后只保留第一个（第一轨只允许一条标定，' +
+        '这是你之前定下的规则），其余 ' + (nCs - 1) + ' 个会丢掉。' : ''))) return;
+  toast('正在把「' + nxt.name + '」换成第一视频…', 8000);
+  const ph0 = phNow();                   // 播放头是时间轴时间，换主视频不该让它动
+  let j, res;
+  try{
+    res = await fetch('/api/track/remove', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: D.path, i: 0})});
+    j = await res.json();
+  }catch(e){ return toast('切换失败：' + e.message, 5000); }
+  if (res && res.status === 404)
+    return toast('服务端还是旧版本（没有 /api/track/remove）→ 重启标注器之后才能删第一轨', 7000);
+  if (!j || !j.path) return toast('切换失败：' + ((j && j.error) || '未知原因'), 5000);
+  projectPause();
+  D.ph = null; D.playTo = null; D.det = null; D.follow = false; D.userSeekHold = false;
+  // 播放头是「时间轴时间」，换主视频不该让它动：把要恢复的位置写进 payload，
+  // applyOpen 的 loadedmetadata 会按它 seek（否则会被项目里记的「当前列表」拽回列表开头）
+  j.state.time = ph0;
+  afterOpenCommon(j);                    // applyOpen（卸旧片 / 重装状态）+ 项目信息
+  if (isFinite(ph0)) seekProject(ph0);
+  toast('已删除「' + (j.removed || tr.name) + '」，现在的主视频是「' + j.name + '」', 6000);
 }
 /* 按声音对齐「某一条」轨道：拿它开头 10 s 的声音，在第一视频 ±30 s 范围内找最像的位置。
    2026-12-08 晚：从「一次对齐全部轨道」改成「按哪条对齐哪条」（图标在每条轨道左栏），
@@ -8478,10 +8566,16 @@ cv.addEventListener('pointerdown', e => {
     }
     return;
   }
-  // 「视频」标题行上的「+」（加轨；画在画布上，命中见 vbtnAt）
+  // 「视频」标题行上的小按钮（加轨 / 偏移调整；画在画布上，命中见 vbtnAt）
   const vb = vbtnAt(x, y);
   if (vb && e.button === 0){
     e.preventDefault();
+    if (vb.kind === 'offadj'){          // 勾选框：只翻状态，不碰轨道
+      D.offAdj = !D.offAdj;
+      cv.style.cursor = 'pointer';
+      draw();
+      return;
+    }
     if (!vb.dis) trackPick();
     return;
   }
@@ -8510,7 +8604,10 @@ cv.addEventListener('pointerdown', e => {
       e.preventDefault();
       return;
     }
-    D.tdrag = {i: th.i, x0: e.clientX, off0: +D.tracks[th.i].offset || 0, moved: 0};
+    /* 左键拖轨道改偏移。★ 只有勾了「偏移调整」才真的能拖（防止想点定位时误拖）；
+       不勾时照样建 D.tdrag，但打上 lock —— pointerup 里「单击定位」那条路照旧走。 */
+    D.tdrag = {i: th.i, x0: e.clientX, off0: +D.tracks[th.i].offset || 0, moved: 0,
+               lock: !D.offAdj};
     cv.setPointerCapture(e.pointerId);
     return;
   }
@@ -8535,6 +8632,7 @@ cv.addEventListener('pointermove', e => {
     return;
   }
   if (D.tdrag){
+    if (D.tdrag.lock) return;         // 没勾「偏移调整」：轨道不许动
     const tr = D.tracks[D.tdrag.i];
     if (tr){
       const pxPerSec = (W - PADL - PADR) / D.span;
@@ -8557,17 +8655,23 @@ cv.addEventListener('pointermove', e => {
   const tc = trackCtrlHit(x, y);
   D.trkHot = tc ? {kind: tc.kind, i: tc.i} : null;
   cv.style.cursor = (vb2 && !vb2.dis) ? 'pointer' : tc ? 'pointer'
-    : (trackHit(x, y) && x >= PADL) ? 'ew-resize'
+    : (D.offAdj && trackHit(x, y) && x >= PADL) ? 'ew-resize'
     : (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
   // tooltip 优先级：左栏图标说明 > 小按钮说明 > 被截断的视频轨道名（完整文件名）
   const TIPS = {
     chk: '显示 / 隐藏这条机位的画面（隐藏后不参与播放与导出）',
     align: '按声音把这条轨道对齐到第一轨：用它开头 10 秒，在前后的 ' + ALIGN_WIN + ' 秒内找最像的位置',
-    del: '移除这条轨道（视频文件不删，轨道上的场地标定会一起删）',
+    del: '删除这条轨道（视频文件不删）。删第一轨时，第二轨会接替成为新的第一视频',
     mute: '这条轨道的静音开关'
   };
   const nm = vnameAt(x, y);
-  cv.title = tc ? (TIPS[tc.kind] || '') : vb2 ? vb2.tip : (nm && nm.cut ? nm.name : '');
+  const thHover = (x >= PADL) ? trackHit(x, y) : null;
+  cv.title = tc ? (TIPS[tc.kind] || '')
+           : vb2 ? vb2.tip
+           : (nm && nm.cut) ? nm.name
+           : thHover ? (D.offAdj ? '左右拖动改这条视频在时间轴上的偏移（松手保存）'
+                                 : '勾选「偏移调整」后才能左右拖动轨道；现在左键只是定位播放头')
+           : '';
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
@@ -8948,13 +9052,26 @@ setInterval(renderBarStatus, 800);
    前端这边只留一份「当前项目」的摘要用来显示标题和菜单状态。 */
 let PROJ = {open: false, name: '', path: '', main: '', dirty: false};
 
+/* 标题栏显示什么：**存过盘就用项目文件名**（去掉 .tnproj.json 后缀），
+   没存过才用文件里记的 name。用户明确要求「就用项目文件名字」（2026-12-08），
+   这样标题和文件菜单底下的路径提示永远是同一个名字，不会一个叫 annot 一个叫 20261207。 */
+function projTitle(){
+  if (!PROJ.open) return '未打开项目';
+  const base = String(PROJ.path || '').split(/[\\/]/).pop() || '';
+  if (base){
+    const stem = base.replace(/\.tnproj\.json$/i, '').replace(/\.json$/i, '');
+    if (stem) return stem;
+  }
+  return PROJ.name || '未命名项目';
+}
+
 function setProject(p){
   PROJ = p ? {
     open: !!p.open, name: p.name || '', path: p.path || '', main: p.main || '',
     dirty: !!p.dirty
   } : {open: false, name: '', path: '', main: '', dirty: false};
   const el = $('projName');
-  const nm = PROJ.name || (PROJ.open ? '未命名项目' : '未打开项目');
+  const nm = projTitle();
   el.textContent = nm;
   el.classList.toggle('none', !PROJ.open);
   // 没保存过（还没有文件）在名字后面点一个黄点，保存后消失
@@ -9113,6 +9230,9 @@ function collectUI(){
 function applyUI(ui, t){
   if (!ui || typeof ui !== 'object') return;
   applyingUI = true;        // 还原过程中别把半套状态存回去
+  /* 「偏移调整」不跟项目走：每次开项目 / 刷新页面都回到不勾，
+     免得上次勾着、这次一点轨道就被拖动（这开关的存在意义就是防误拖）。 */
+  D.offAdj = false;
   try{
   /* --- 播放条 --- */
   if (RATES.includes(+ui.rate)) setRate(+ui.rate);
