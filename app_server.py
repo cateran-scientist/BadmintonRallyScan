@@ -1521,7 +1521,8 @@ def hevc_codec_str(vcodec, profile, level, tag):
 
 def probe(path):
     r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries',
-                        'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,profile,level,codec_tag_string',
+                        'format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,profile,level,codec_tag_string'
+                        ':stream_side_data=rotation:stream_tags=rotate',
                         '-of', 'json', path], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:300])
@@ -1537,8 +1538,24 @@ def probe(path):
     except Exception:
         pass
     vcodec = v.get('codec_name', '')
+    # 手机竖拍是「1920×1080 编码 + rotation=-90」：播放器显示的是转正后的 1080×1920。
+    # 这里把宽高按旋转换过来，否则前端按 16:9 排版，画面会被放进一个过宽的格子里、
+    # 两侧留黑，放大镜的坐标映射也会整体错位（2026-12-08 用户报的两个 bug）。
+    w, h = v.get('width', 0), v.get('height', 0)
+    rot = 0
+    try:
+        for sd in (v.get('side_data_list') or []):
+            if 'rotation' in sd:
+                rot = int(round(float(sd['rotation'])))
+                break
+        if not rot:
+            rot = int(float((v.get('tags') or {}).get('rotate') or 0))
+    except (TypeError, ValueError):
+        rot = 0
+    if abs(rot) % 180 == 90:
+        w, h = h, w
     return dict(duration=round(dur, 3), vcodec=vcodec,
-                width=v.get('width', 0), height=v.get('height', 0), fps=fps,
+                width=w, height=h, fps=fps, rotation=rot,
                 has_audio=a is not None, acodec=(a or {}).get('codec_name', ''),
                 profile=v.get('profile', ''), level=v.get('level', 0),
                 tag=v.get('codec_tag_string', ''),
