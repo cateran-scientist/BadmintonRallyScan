@@ -7004,7 +7004,7 @@ function getThumb(path, t, w, crop){
 }
 /* 缩略图取样步长（秒）。台阶比旧版细：带宽不再按「格子 ≥150 px」定，而是按画面比例定，
    台阶太粗会出现半格空白。只取这些值是为了缩放时能复用已经抽好的帧（缓存键含时刻）。 */
-const THUMB_STEPS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30,
+const THUMB_STEPS = [0.25, 0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30,
                      40, 50, 60, 90, 120, 180, 240, 300];
 function drawThumbs(tr, ln, xa, xb){
   const pxPerSec = (W - PADL - PADR) / D.span;
@@ -7041,11 +7041,11 @@ function drawThumbs(tr, ln, xa, xb){
     const ix = x + Math.max(0, (cellW - wDraw) / 2);   // 居中：图中心对格子中点（取帧时刻）
     const cx = Math.max(xa, ix), cw2 = Math.min(ix + wDraw, xb) - cx;
     if (cw2 <= 0) continue;
-    const sw = Math.max(1, Math.min(iw, iw * (wDraw / wNat)));   // 实际用到的源宽
+    const sw = Math.max(1, Math.min(iw, iw * (wDraw / wNat)));   // 这一格用到的源宽
     const k = sw / wDraw;                                        // 每绘制 1 px 吃多少源像素
     const sx = Math.max(0, Math.min(iw - sw, (iw - sw) / 2 + (cx - ix) * k));
-    ctx.drawImage(img, sx, 0, Math.min(sw, iw - sx), ih,
-                  cx, ln.y + 2, cw2, th);
+    const srcW = Math.min(cw2 * k, iw - sx);
+    ctx.drawImage(img, sx, 0, srcW, ih, cx, ln.y + 2, cw2, th);
   }
 }
 
