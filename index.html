@@ -509,6 +509,7 @@ const D = {
   view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
   tlFold: false,      // 时间轴折叠（收起所有轨道，只留标题栏；见 applyTlFold）
   vbtn: [],           // 「视频」标题行上 + / 对齐 两个小按钮的命中矩形（每次重绘重建）
+  vname: [],          // 视频轨道名的命中矩形（名字被「…」截断时 hover 显示全名，见 vnameAt）
   vhover: null,       // 鼠标停在哪个小按钮上（'+' / '对齐' / null）
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
   detStopped: false,  // 用户点过「终止」→ 结束提示不要写成「检测完成」
@@ -6324,8 +6325,17 @@ function vbtnAt(x, y){
   }
   return null;
 }
+/* 视频轨道名被「…」截断时，hover 用原生 tooltip 显示全名（见 cv.pointermove 的 cv.title）。
+   命中矩形由 drawVideoLanes 每次重绘写进 D.vname。 */
+function vnameAt(x, y){
+  for (const n of (D.vname || [])){
+    if (x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) return n;
+  }
+  return null;
+}
 function drawVideoLanes(G){
   D.vbtn = [];
+  D.vname = [];
   if (!G.tracks || !G.tracks.length) return;
   ctx.font = '11px "Segoe UI",sans-serif';
   ctx.textBaseline = 'middle';
@@ -6384,11 +6394,16 @@ function drawVideoLanes(G){
       ctx.beginPath(); ctx.arc(mx + 1, my, 4.5, -0.8, 0.8); ctx.stroke();
     }
     cx += 18;
-    // 名字
+    // 名字：栏宽放不下时用「…」截断，命中矩形记进 D.vname，hover 显示全名
     ctx.fillStyle = ln.i === 0 ? '#e6edf3' : '#cfd8e3';
     ctx.font = '11.5px "Segoe UI",sans-serif';
     const nameAvail = PADL - cx - 6;
-    if (nameAvail > 16) ctx.fillText(clipText(tr.name, nameAvail), cx, y + h / 2);
+    if (nameAvail > 16){
+      const nameCut = ctx.measureText(tr.name).width > nameAvail;
+      ctx.fillText(clipText(tr.name, nameAvail), cx, y + h / 2);
+      // 命中范围放宽到整列（名字后面那段空白也算），不要只压在字上
+      D.vname.push({x: cx - 2, y, w: Math.max(8, PADL - cx + 2), h, name: tr.name, cut: nameCut});
+    }
 
     // 轨道区（缩略图 + 场地标定图标）
     const xa = PADL, xb = W - PADR;
@@ -7495,7 +7510,9 @@ cv.addEventListener('pointermove', e => {
   cv.style.cursor = (vb2 && !vb2.dis) ? 'pointer' : tc ? 'pointer'
     : (trackHit(x, y) && x >= PADL) ? 'ew-resize'
     : (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
-  cv.title = vb2 ? vb2.tip : '';
+  // tooltip 优先级：小按钮说明 > 被截断的视频轨道名（完整文件名）
+  const nm = vnameAt(x, y);
+  cv.title = vb2 ? vb2.tip : (nm && nm.cut ? nm.name : '');
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
@@ -7576,7 +7593,7 @@ cv.addEventListener('contextmenu', e => {
   }
   openManMenu(tOf(x), x, e.clientX, e.clientY);
 });
-cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; D.vhover = null; draw(); });
+cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; cv.title = ''; D.vhover = null; draw(); });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   if (!D.path) return;
