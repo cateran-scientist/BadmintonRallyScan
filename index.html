@@ -4101,7 +4101,8 @@ $('stage').addEventListener('pointerleave', () => { if (MAG.on) magHide(); });
    鼠标一停（对端点时基本都是停着的）镜里就冻在停下那一帧，视频继续播也不变。
    这里按上一次指针位置重画；源画面没换帧（暂停 / 同一帧内 rAF 跑了两次）就跳过。 */
 (function loupeFrameLoop(){
-  if (courtEdit && LOUPE.pt){
+  // 只在「已经显示着」时重画：鼠标移出画面 / 切出编辑后 loupe 已隐藏，别再空转
+  if (courtEdit && LOUPE.pt && loupeCv.style.display !== 'none'){
     const src = courtTargetEl();
     if (src !== LOUPE.src || src.currentTime !== LOUPE.t) drawLoupe(LOUPE.pt[0], LOUPE.pt[1]);
   }
@@ -7494,7 +7495,7 @@ function drawVideoLanes(G){
       ctx.fillStyle = '#8ef2c0';
       ctx.fillText(lbl, tx, y + h / 2);
     }
-    // 左键提示：拖动改开头位置
+    // 轨道下沿的分隔线（左键拖动改偏移要先勾标题行的「偏移调整」）
     ctx.strokeStyle = 'rgba(255,255,255,.04)';
     ctx.beginPath(); ctx.moveTo(xa, y + h + 1.5); ctx.lineTo(xb, y + h + 1.5); ctx.stroke();
   }
