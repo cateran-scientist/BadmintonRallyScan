@@ -2732,6 +2732,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_save_state(b)
         if u.path == '/api/track/remove':
             return self.api_track_remove(b)
+        if u.path == '/api/track/reorder':
+            return self.api_track_reorder(b)
         if u.path == '/api/detect/start':
             return self.api_detect_start(b)
         if u.path == '/api/detect/playhead':
@@ -3892,6 +3894,91 @@ class Handler(BaseHTTPRequestHandler):
             project_write(force=True)     # 项目文件的 main 也要跟着改，否则刷新又回到旧主视频
         out['removed'] = trs[0].get('name') or os.path.basename(old)
         out['align_offset'] = round(off_gap, 3)
+        return self._json(out)
+
+    def api_track_reorder(self, b):
+        """调整视频轨道的上下顺序（用户 2026-12-08 夜要求：勾「编辑」后可拖轨道换位）。
+
+        轨道顺序不是纯显示问题：tracks[0] 就是**主视频**，它是「这个项目的身份」——
+        项目文件里的 main、app_state 的 key、sig/ 下的信号缓存、机标作业全按它的路径走。
+        所以只要 order[0] 不是原来的第一轨，就等于「换主视频」，必须走和删第一轨
+        同一套身份搬迁；区别只有一条：**旧主视频不删**，它变成轨道表里的一条普通轨道。
+
+        时间基：人标存的是时间轴时间，跟谁当主视频无关，所以一个数都不用动。
+        机标（auto / coverage / detectedUntil）留在原主视频自己的状态条目里，新主视频从头扫
+        （否则两台机位的机标会混成一份，见 CARRY_ON_MAIN_SWITCH 的注释）。
+        order 是「旧下标的新排列」：order=[1,0] 表示原来的第二轨挪到第一位。
+        """
+        old = self._b_path(b)
+        if not old or not os.path.isfile(old):
+            return self._json({'ok': False, 'error': '没有打开视频'}, 400)
+        old = os.path.abspath(old)
+        st_old = get_state(old)
+        trs = [dict(t) for t in normalize_tracks(st_old, old)]
+        n = len(trs)
+        try:
+            order = [int(k) for k in (b.get('order') or [])]
+        except (TypeError, ValueError):
+            order = []
+        if len(order) != n or sorted(order) != list(range(n)):
+            return self._json({'ok': False,
+                               'error': 'order 必须是 0..%d 的一个排列' % (n - 1)}, 400)
+        if n < 2:
+            return self._json({'ok': False, 'error': '只有一条视频轨道，没有顺序可调'}, 400)
+        if order == list(range(n)):
+            return self._json({'ok': True, 'changed': False})
+        # 主视频还在第一位：只是副轨之间换了上下位置 → 原地重排就够，不用搬身份
+        if order[0] == 0:
+            with STATE_LOCK:
+                st_old['tracks'] = [trs[k] for k in order]
+            normalize_tracks(st_old, old)
+            save_state()
+            return self._json({'ok': True, 'changed': True, 'main': old, 'restart': False})
+        new_main = os.path.abspath(trs[order[0]]['path'])
+        if os.path.normcase(new_main) == os.path.normcase(old):
+            return self._json({'ok': False, 'error': '新第一轨和原第一轨是同一个文件'}, 400)
+        if not os.path.isfile(new_main):
+            return self._json({'ok': False,
+                               'error': '要接替的视频文件找不到了：%s' % trs[order[0]]['path']}, 400)
+        # 原主视频的机标作业先停（它扫的是那条片子，主视频换掉之后没人看它了）
+        self._kill_job_of(old)
+        try:
+            off_gap = float(trs[order[0]].get('offset') or 0.0) - \
+                float(trs[0].get('offset') or 0.0)
+        except (TypeError, ValueError):
+            off_gap = 0.0
+        rest = [trs[k] for k in order]          # 新轨道表：新主视频排第一，旧主视频还在里面
+        st_new = get_state(new_main)
+        with STATE_LOCK:
+            for f in CARRY_ON_MAIN_SWITCH:
+                if f in st_old:
+                    v = st_old[f]
+                    st_new[f] = list(v) if isinstance(v, list) else v
+            st_new['tracks'] = rest
+            st_new['_timebase'] = TIMEBASE
+            st_new['ui'] = st_old.get('ui') or st_new.get('ui') or {}
+            # 机标只认最早那条单应；rest[0]['courts'] 里其余几条原样留在轨道上
+            st_new['court'] = ((rest[0].get('courts') or [{}])[0].get('court')
+                               if (rest[0].get('courts') or []) else None)
+            st_new['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            # 原主视频从此只是「一条普通轨道」：它自己的状态条目里轨道表收缩成它自己，
+            # 不然以后单独打开这部片子会把别的机位的轨道一起带出来
+            st_old['tracks'] = [trs[0]]
+        normalize_tracks(st_new, new_main)
+        with PROJ_LOCK:
+            is_proj = bool(PROJECT['main']) and \
+                os.path.normcase(os.path.abspath(PROJECT['main'])) == os.path.normcase(old)
+            if is_proj:
+                PROJECT['main'] = new_main
+        if is_proj:
+            project_remember()
+        save_state()
+        out = self._open_video(new_main, seed=False)
+        if is_proj:
+            project_write(force=True)     # 项目文件的 main 也要跟着改，否则刷新又回到旧主视频
+        out['moved'] = trs[0].get('name') or os.path.basename(old)
+        out['align_offset'] = round(off_gap, 3)
+        out['order'] = order
         return self._json(out)
 
     def api_thumb(self, q):

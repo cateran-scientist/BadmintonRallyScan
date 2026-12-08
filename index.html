@@ -620,10 +620,12 @@ const D = {
   manual: [], auto: [], manEvents: [], showMan: false,
   view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
   tlFold: false,      // 时间轴折叠（收起所有轨道，只留标题栏；见 applyTlFold）
-  vbtn: [],           // 「视频」标题行上「+」/「偏移调整」的命中矩形（每次重绘重建）
+  vbtn: [],           // 「视频」标题行上「+」/「编辑」的命中矩形（每次重绘重建）
   vname: [],          // 视频轨道名的命中矩形（名字被「…」截断时 hover 显示全名，见 vnameAt）
-  vhover: null,       // 鼠标停在哪颗标题行小按钮上（'+' / '偏移调整' / null）
-  offAdj: false,      // 「偏移调整」：勾上才允许左右拖动轨道改偏移（防止误拖；每次开项目重置为不勾）
+  vhover: null,       // 鼠标停在哪颗标题行小按钮上（'+' / '编辑' / null）
+  offAdj: false,      // 「编辑」勾选：勾上后①左右拖轨道改偏移、②拖左栏抓取点改轨道上下顺序
+                      // （不勾时轨道拖不动，防误拖；每次开项目重置为不勾）
+  treorder: null,     // 正在拖抓取点换顺序：{i, y0, to, moved}（松手才真的换）
   trkHot: null,       // 鼠标停在哪条轨道的哪个图标上（{kind,i} / null，见 trackCtrlHit）
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
   detStopped: false,  // 用户点过「终止」→ 结束提示不要写成「检测完成」
@@ -6832,6 +6834,7 @@ function setTracks(list, j){
   D.tracks = out.filter((tr, i) => i === 0 || (tr.path && tr.name));
   D.layoutLock = null;
   D.tdrag = null;
+  D.treorder = null;
   clockStop();                       // 换项目：旧的播放接管要松开
   D.ph = null;                       // 换项目：播放头由第一视频重新初始化
   D.courtTrack = 0;                  // 标定层默认贴主视频
@@ -7229,10 +7232,11 @@ function drawThumbs(tr, ln, xa, xb){
 }
 
 /* ---------- 时间轴上的视频节：绘制 ---------- */
-/* 「视频」标题行右侧的小按钮（加轨 / 偏移调整开关）：画在画布上（原来是标题栏里的 HTML
+/* 「视频」标题行右侧的小按钮（加轨 / 编辑开关）：画在画布上（原来是标题栏里的 HTML
    按钮，2026-12-08 挪进视频节）。命中矩形每次重绘写进 D.vbtn，见 vbtnAt。
    §2026-12-08 晚：「对齐」从这里挪到每条轨道自己的左栏（按哪条就对齐哪条）。
-   §2026-12-08 夜：「+」右边加「偏移调整」勾选框——不勾时轨道拖不动（防误拖）。 */
+   §2026-12-08 夜：「+」右边加「编辑」勾选框（当时叫「偏移调整」，深夜改名）——
+   不勾时轨道拖不动（防误拖）；勾上后左栏最左边还多一个抓取点，上下拖可以换轨道顺序。 */
 function tlMiniBtn(hits, x, y, label, tip, dis, kind){
   ctx.font = '10.5px "Segoe UI",sans-serif';
   const w = Math.round(ctx.measureText(label).width + 12), h = 15;
@@ -7297,16 +7301,21 @@ function vnameAt(x, y){
    「对齐」以前是标题行上一颗按钮（一按把全部轨道都对齐），现在挪到每条轨道左侧，
    按哪条就只对齐哪条。 */
 const EYE_W = 15, EYE_H = 11, ALN_W = 14, ALN_H = 12, DEL_W = 13, MUTE_W = 18;
+/* 「编辑」勾上后才出现的抓取点（每条轨道左栏最左边，三行两列小圆点）。
+   位置在老的眼睛槽左边那 20 px 里，不挤占任何图标的槽位（nameX 一个像素都不动）。 */
+const GRIP_W = 11, GRIP_X = 8;
 function trkHot(i, kind){
   return !!(D.trkHot && D.trkHot.i === i && D.trkHot.kind === kind);
 }
 /* 左栏控件的位置：画图和命中都用这一份，免得两边各算一套越走越偏。
    2026-12-08 晚：顺序按用户要求改成「眼睛 → 喇叭 → 垃圾桶 → 对齐」。
    2026-12-08 夜：垃圾桶**所有轨道都有**（用户要求第一轨也能删，第二轨顺位继承成新的第一视频）；
-   只有「对齐」仍然只给副轨（对齐的参照系就是第一轨）。位置照旧留空，几行竖着看还对得齐。 */
+   只有「对齐」仍然只给副轨（对齐的参照系就是第一轨）。位置照旧留空，几行竖着看还对得齐。
+   §2026-12-08 深夜：「偏移调整」改名「编辑」，勾上后每行最左边多一个抓取点（grip），
+   上下拖它换轨道顺序 —— 老图标的槽位一律不动，nameX 也不动。 */
 function trkCtrlRects(i){
   let x = TRKX;
-  const r = {chk: [x, EYE_W]};
+  const r = {grip: [GRIP_X, GRIP_W], chk: [x, EYE_W]};
   x += EYE_W + 4;
   r.mute = [x, MUTE_W];
   x += MUTE_W + 4;
@@ -7417,6 +7426,23 @@ function drawDelIcon(x, cy, hot){
   ctx.stroke();
   ctx.restore();
 }
+/* 「抓取点」：勾上「编辑」后才出现（三行两列小圆点，大家都认得是「拖我」）。
+   按住它上下拖动 = 换轨道顺序；不勾时这里不画，也不会命中，免得让人以为随手能拖。
+   高度用整行（h），点阵按行中线居中，拖动中的那条亮一点。 */
+function drawGripIcon(x, yTop, h, hot, dragging){
+  const col = dragging ? '#9fd0ff' : (hot ? '#d7e3ef' : '#5b6878');
+  const cx = x + GRIP_W / 2, cy = yTop + h / 2;
+  ctx.save();
+  ctx.fillStyle = col;
+  for (let r = -1; r <= 1; r++){
+    for (let c = -1; c <= 1; c += 2){
+      ctx.beginPath();
+      ctx.arc(cx + c * 2.6, cy + r * 4.2, 1.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
 function drawVideoLanes(G){
   D.vbtn = [];
   D.vname = [];
@@ -7426,13 +7452,14 @@ function drawVideoLanes(G){
   const vy = G.vtitle.y + 8;
   ctx.fillStyle = '#8b97a6';
   ctx.fillText('视频', LABX, vy);
-  // 「视频」右边紧跟「+」（加轨）和「偏移调整」勾选框；「对齐」在每条轨道自己的左栏里
+  // 「视频」右边紧跟「+」（加轨）和「编辑」勾选框；「对齐」在每条轨道自己的左栏里
   let vx = LABX + ctx.measureText('视频').width + 9;
   const vy0 = vy - 7;
   const wPlus = tlMiniBtn(D.vbtn, vx, vy0, '+',
         '加入一条视频轨道：在运行服务的这台电脑上选文件', false, 'add');
-  tlCheckBtn(D.vbtn, vx + wPlus + 9, vy0, '偏移调整', !!D.offAdj,
-        '勾上后才允许左右拖动视频轨道改偏移（不勾时拖不动，避免误动）');
+  tlCheckBtn(D.vbtn, vx + wPlus + 9, vy0, '编辑', !!D.offAdj,
+        '勾上后：①左右拖动轨道 = 调整它在时间轴上的偏移；' +
+        '②上下拖动每行最左边的抓取点 = 调整轨道上下顺序（拖到第 1 位就换第一视频）');
 
   for (const ln of G.tracks){
     const tr = D.tracks[ln.i];
@@ -7447,6 +7474,10 @@ function drawVideoLanes(G){
     // 左栏图标（比「视频」小标题缩进一格，看着是这一节的内容）
     const cy = y + h / 2;
     const R = trkCtrlRects(ln.i);
+    // 勾了「编辑」：每行最左边先出现抓取点（按住上下拖 = 换轨道顺序；松手才真的换）
+    if (D.offAdj)
+      drawGripIcon(R.grip[0], y, h, trkHot(ln.i, 'grip'),
+                   !!(D.treorder && D.treorder.i === ln.i));
     // 顺序：眼睛 → 喇叭 → 垃圾桶 → 对齐（2026-12-08 按用户要求定）
     // 眼睛：睁眼=参与播放，闭眼=隐藏（原来是勾选框）
     drawEyeIcon(R.chk[0], cy - EYE_H / 2, tr.on, trkHot(ln.i, 'chk'));
@@ -7527,7 +7558,25 @@ function drawVideoLanes(G){
       ctx.fillStyle = '#8ef2c0';
       ctx.fillText(lbl, tx, y + h / 2);
     }
-    // 轨道下沿的分隔线（左键拖动改偏移要先勾标题行的「偏移调整」）
+    // 拖抓取点换顺序：被拖的那行压一层浅光，落点那行描个亮框（松手才真的换）
+    if (D.treorder && D.treorder.to !== D.treorder.i){
+      if (D.treorder.i === ln.i){
+        ctx.fillStyle = 'rgba(160,210,255,.10)';
+        ctx.fillRect(LABX, y, W - PADR - LABX, h);
+      }
+      if (D.treorder.to === ln.i){
+        ctx.save();
+        ctx.strokeStyle = 'rgba(140,205,255,.95)'; ctx.lineWidth = 2;
+        ctx.strokeRect(LABX - 1, y - 1, W - PADR - LABX + 2, h + 2);
+        ctx.restore();
+        // 落点写一句话：拖到第 1 位 = 换第一视频，这件事必须让人当场看见
+        ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#bfe2ff';
+        ctx.fillText(ln.i === 0 ? '放到第 1 位（成为第一视频）' : '放到第 ' + (ln.i + 1) + ' 位',
+                     LABX + 4, y + 11);
+      }
+    }
+    // 轨道下沿的分隔线（左键拖动改偏移要先勾标题行的「编辑」）
     ctx.strokeStyle = 'rgba(255,255,255,.04)';
     ctx.beginPath(); ctx.moveTo(xa, y + h + 1.5); ctx.lineTo(xb, y + h + 1.5); ctx.stroke();
   }
@@ -7584,7 +7633,9 @@ function trackCtrlHit(x, y){
   const cy = hit.ln.y + hit.ln.h / 2;
   const R = trkCtrlRects(hit.i);
   // 竖向放宽到整行（图标只有 12 px 高，按图标本身点不中）
-  for (const kind of ['chk', 'mute', 'del', 'align']){
+  // grip（抓取点）只在勾了「编辑」时才算命中 —— 不勾时它根本不在画面上
+  for (const kind of ['grip', 'chk', 'mute', 'del', 'align']){
+    if (kind === 'grip' && !D.offAdj) continue;
     const r = R[kind];
     if (!r) continue;
     if (x >= r[0] - 2 && x <= r[0] + r[1] + 2 && y >= cy - 9 && y <= cy + 9)
@@ -7704,6 +7755,74 @@ async function trackRemove(i){
   afterOpenCommon(j);                    // applyOpen（卸旧片 / 重装状态）+ 项目信息
   if (isFinite(ph0)) seekProject(ph0);
   toast('已删除「' + (j.removed || tr.name) + '」，现在的主视频是「' + j.name + '」', 6000);
+}
+/* ---------- 视频轨道：换顺序（拖左栏抓取点） ---------- */
+/* 勾了「编辑」之后，按住某行最左边的抓取点上下拖，松手把这条轨道放到落点位置。
+   ★ 轨道顺序不是纯显示：第 1 位就是主视频（项目身份：项目文件 main、状态 key、信号缓存、
+   机标作业都按它走）。所以只要落点是第 1 位、或者把第 1 位拖走，就等于「换第一视频」，
+   必须像删第一轨那样先问一句，再由服务端搬身份（人标跟走、机标留守原视频），
+   然后拿回整份 payload 重装 —— 和换项目同一条路，不会出现半新半旧的中间状态。
+   只换副轨之间的上下位置时主视频没变 → 本地排好照常落盘，不重装视频、不闪。 */
+let _trkOrdAt = 0;
+async function reorderTracks(from, to){
+  const n = (D.tracks || []).length;
+  if (!(from >= 0 && from < n && to >= 0 && to < n) || from === to) return;
+  /* 左栏一次点击有 pointerdown / pointerup 两条处理路径（和删轨是同一个坑），
+     真换序只该发生一次 → 400 ms 内的重复调用直接忽略。 */
+  if (Date.now() - _trkOrdAt < 400) return;
+  _trkOrdAt = Date.now();
+  const mv = D.tracks[from];
+  const nxt = D.tracks.slice();
+  nxt.splice(from, 1);
+  nxt.splice(to, 0, mv);
+  const oldFirst = D.tracks[0], newFirst = nxt[0];
+  /* 副轨之间互换：主视频没变，纯显示顺序 → 本地排好就落盘 */
+  if (newFirst === oldFirst){
+    const ctObj = D.tracks[D.courtTrack != null ? D.courtTrack : 0] || null;
+    const pk = D.courtPick || null;
+    const pkObj = (pk && D.tracks[pk.i]) ? D.tracks[pk.i] : null;
+    D.tracks = nxt;
+    D.courtTrack = ctObj ? Math.max(0, nxt.indexOf(ctObj)) : 0;
+    D.courtPick = pkObj ? {i: Math.max(0, nxt.indexOf(pkObj)), k: pk.k} : {i: 0, k: -1};
+    syncTrackEls();
+    fitCanvas(); applyLayout(); tickTracks(true); draw();
+    saveTracksSoon(60);
+    toast('已把「' + mv.name + '」放到第 ' + (to + 1) + ' 位（第一视频没变）', 3200);
+    return;
+  }
+  // 第一视频要换人 —— 提醒和「删第一轨」一字不差地对应
+  const offGap = (+newFirst.offset || 0) - (+oldFirst.offset || 0);
+  const nCs = (newFirst.courts || []).length;
+  const cs0 = (newFirst.courts || []).slice().sort((a, b) => a.t - b.t)[0] || null;
+  if (!confirm('调整轨道顺序：把「' + newFirst.name + '」放到第 1 位？\n\n' +
+      '它会接替「' + oldFirst.name + '」成为新的第一视频，两个视频文件都不会删，' +
+      '原来的第一视频只是变成一条普通轨道。\n\n' +
+      '· 人标（回合 / 击球 / 球落 / 脚步 / 人标事件）存的是「时间轴时间」，原样保留；\n' +
+      '· 机标（自动击球 / 自动回合 / 扫描进度）属于这条视频自己，不跟过去 —— 新第一视频要重新机标；\n' +
+      '· 两条轨道起点相差 ' + (offGap >= 0 ? '+ ' : '− ') + fmt(Math.abs(offGap)) +
+        '，没对齐过的话人标就会整体偏这么多（可先用「对齐」图标对齐）。' +
+      (nCs ? '\n· 场地标定：' + nCs + ' 个全部搬过来，一个都不丢' +
+        (nCs > 1 ? '。不过机标只认第一个（' + fmt(cs0.t) + '），其余 ' + (nCs - 1) +
+          ' 个对机标无效，只影响画面裁剪 / 显示' : '') + '。' : ''))) return;
+  const ph0 = phNow();                   // 播放头是时间轴时间，换主视频不该让它动
+  const order = nxt.map(t => D.tracks.indexOf(t));
+  toast('正在调整轨道顺序，把「' + newFirst.name + '」换到第一视频…', 8000);
+  let j, res;
+  try{
+    res = await fetch('/api/track/reorder', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: D.path, order})});
+    j = await res.json();
+  }catch(e){ return toast('调整失败：' + e.message, 5000); }
+  if (res && res.status === 404)
+    return toast('服务端还是旧版本（没有 /api/track/reorder）→ 重启标注器之后才能调整轨道顺序', 7000);
+  if (!j || !j.path) return toast('调整失败：' + ((j && j.error) || '未知原因'), 5000);
+  projectPause();
+  D.ph = null; D.playTo = null; D.det = null; D.follow = false; D.userSeekHold = false;
+  j.state.time = ph0;                   // 见 trackRemove：要赶在 applyOpen 之前写进 payload
+  afterOpenCommon(j);                    // applyOpen（卸旧片 / 重装状态）+ 项目信息
+  if (isFinite(ph0)) seekProject(ph0);
+  toast('已调整顺序，现在的主视频是「' + j.name + '」', 6000);
 }
 /* 按声音对齐「某一条」轨道：拿它开头 10 s 的声音，在第一视频 ±30 s 范围内找最像的位置。
    2026-12-08 晚：从「一次对齐全部轨道」改成「按哪条对齐哪条」（图标在每条轨道左栏），
@@ -8605,7 +8724,7 @@ cv.addEventListener('pointerdown', e => {
     }
     return;
   }
-  // 「视频」标题行上的小按钮（加轨 / 偏移调整；画在画布上，命中见 vbtnAt）
+  // 「视频」标题行上的小按钮（加轨 / 编辑；画在画布上，命中见 vbtnAt）
   const vb = vbtnAt(x, y);
   if (vb && e.button === 0){
     e.preventDefault();
@@ -8624,6 +8743,19 @@ cv.addEventListener('pointerdown', e => {
       const c = trackCtrlHit(x, y);
       if (c && e.button === 0){
         const tr = D.tracks[c.i];
+        if (c.kind === 'grip'){
+          /* 抓取点：按下开始「换上下顺序」的拖拽 —— 和左右拖偏移是两件不同的事
+             （那是 D.tdrag），所以这里不建 D.tdrag，松手才真的换。 */
+          if (tr){
+            D.treorder = {i: c.i, y0: e.clientY, to: c.i, moved: 0};
+            D.tdrag = null;
+            cv.style.cursor = 'grabbing';
+            cv.setPointerCapture(e.pointerId);
+            draw();
+          }
+          e.preventDefault();
+          return;
+        }
         if (tr){
           if (c.kind === 'chk'){ tr.on = !tr.on; }
           else if (c.kind === 'mute'){ toggleTrackMute(c.i); }
@@ -8643,7 +8775,7 @@ cv.addEventListener('pointerdown', e => {
       e.preventDefault();
       return;
     }
-    /* 左键拖轨道改偏移。★ 只有勾了「偏移调整」才真的能拖（防止想点定位时误拖）；
+    /* 左键拖轨道改偏移。★ 只有勾了「编辑」才真的能拖（防止想点定位时误拖）；
        不勾时照样建 D.tdrag，但打上 lock —— pointerup 里「单击定位」那条路照旧走。 */
     D.tdrag = {i: th.i, x0: e.clientX, off0: +D.tracks[th.i].offset || 0, moved: 0,
                lock: !D.offAdj};
@@ -8670,8 +8802,34 @@ cv.addEventListener('pointermove', e => {
     draw();
     return;
   }
+  if (D.treorder){
+    /* 拖抓取点：上下移动 → 目标位置 = 鼠标 Y 落在哪一行（取行中线最近的那条）。
+       拖动中**只画落点**，不真的改 D.tracks —— 换顺序可能要重装视频、要走服务端，
+       绝不能跟着鼠标一帧一帧地改。 */
+    const ro = D.treorder;
+    ro.moved = Math.max(ro.moved, Math.abs(e.clientY - ro.y0));
+    const lanes = (geom().tracks || []);
+    if (lanes.length){
+      const first = lanes[0], last = lanes[lanes.length - 1];
+      let to = ro.i;
+      if (y >= first.y - 5 && y <= last.y + last.h + 5){
+        let bd = Infinity;
+        for (const ln of lanes){
+          const d = Math.abs(y - (ln.y + ln.h / 2));
+          if (d < bd){ bd = d; to = ln.i; }
+        }
+      }
+      ro.to = to;
+    }
+    cv.style.cursor = 'grabbing';
+    cv.title = ro.to === ro.i ? '上下拖动：放到别的行才换顺序'
+             : (ro.to === 0 ? '松手后它会成为第一视频'
+                            : '松手后放到第 ' + (ro.to + 1) + ' 位');
+    draw();
+    return;
+  }
   if (D.tdrag){
-    if (D.tdrag.lock) return;         // 没勾「偏移调整」：轨道不许动
+    if (D.tdrag.lock) return;         // 没勾「编辑」：轨道不许动
     const tr = D.tracks[D.tdrag.i];
     if (tr){
       const pxPerSec = (W - PADL - PADR) / D.span;
@@ -8693,7 +8851,9 @@ cv.addEventListener('pointermove', e => {
   D.vhover = (vb2 && !vb2.dis) ? vb2.label : null;
   const tc = trackCtrlHit(x, y);
   D.trkHot = tc ? {kind: tc.kind, i: tc.i} : null;
-  cv.style.cursor = (vb2 && !vb2.dis) ? 'pointer' : tc ? 'pointer'
+  cv.style.cursor = (vb2 && !vb2.dis) ? 'pointer'
+    : (tc && tc.kind === 'grip') ? 'grab'
+    : tc ? 'pointer'
     : (D.offAdj && trackHit(x, y) && x >= PADL) ? 'ew-resize'
     : (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
   // tooltip 优先级：左栏图标说明 > 小按钮说明 > 被截断的视频轨道名（完整文件名）
@@ -8701,15 +8861,18 @@ cv.addEventListener('pointermove', e => {
     chk: '显示 / 隐藏这条机位的画面（隐藏后不参与播放与导出）',
     align: '按声音把这条轨道对齐到第一轨：用它开头 10 秒，在前后的 ' + ALIGN_WIN + ' 秒内找最像的位置',
     del: '删除这条轨道（视频文件不删）。删第一轨时，第二轨会接替成为新的第一视频',
-    mute: '这条轨道的静音开关'
+    mute: '这条轨道的静音开关',
+    grip: '上下拖动：换这条轨道在视频节里的上下顺序。拖到第 1 位就是换第一视频（会先问你）'
   };
   const nm = vnameAt(x, y);
   const thHover = (x >= PADL) ? trackHit(x, y) : null;
   cv.title = tc ? (TIPS[tc.kind] || '')
            : vb2 ? vb2.tip
            : (nm && nm.cut) ? nm.name
-           : thHover ? (D.offAdj ? '左右拖动改这条视频在时间轴上的偏移（松手保存）'
-                                 : '勾选「偏移调整」后才能左右拖动轨道；现在左键只是定位播放头')
+           : thHover ? (D.offAdj ? '左右拖动改这条视频在时间轴上的偏移（松手保存）；' +
+                                    '要换上下顺序，抓这行最左边那排小圆点'
+                                 : '勾选「编辑」后才能左右拖动轨道 / 拖抓取点换顺序；' +
+                                   '现在左键只是定位播放头')
            : '';
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
@@ -8722,6 +8885,19 @@ cv.addEventListener('pointerup', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const moved = Math.abs(e.clientX - dragX);
   if (e.button === 2) return;
+  if (D.treorder){
+    /* 松手才换顺序：真正挪动过（≥ 6 px）且落点不是原位置才做。
+       落点在第 1 位 / 原第 1 位被挪走时，reorderTracks 会先问用户、再走服务端。 */
+    const ro = D.treorder;
+    D.treorder = null;
+    dragging = false;
+    cv.style.cursor = '';
+    cv.title = '';
+    try { cv.releasePointerCapture(e.pointerId); } catch(_) {}
+    if (ro.moved >= 6 && ro.to !== ro.i) reorderTracks(ro.i, ro.to);
+    else draw();
+    return;
+  }
   if (D.tdrag){
     const d = D.tdrag;
     D.tdrag = null;
@@ -9269,9 +9445,10 @@ function collectUI(){
 function applyUI(ui, t){
   if (!ui || typeof ui !== 'object') return;
   applyingUI = true;        // 还原过程中别把半套状态存回去
-  /* 「偏移调整」不跟项目走：每次开项目 / 刷新页面都回到不勾，
-     免得上次勾着、这次一点轨道就被拖动（这开关的存在意义就是防误拖）。 */
+  /* 「编辑」不跟项目走：每次开项目 / 刷新页面都回到不勾，
+     免得上次勾着、这次一点轨道就被拖动、左栏还多出抓取点（这开关的存在意义就是防误拖）。 */
   D.offAdj = false;
+  D.treorder = null;
   try{
   /* --- 播放条 --- */
   if (RATES.includes(+ui.rate)) setRate(+ui.rate);
