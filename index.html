@@ -5913,15 +5913,17 @@ function clipTracksPayload(t0, t1){
       Math.min(b, (+p.tr.offset || 0) + p.tr.dur) > Math.max(a, +p.tr.offset || 0));
   if (parts.length < 2) return null;
   const aspects = parts.map(p => trackAspect(p.tr, a));
-  /* ★ 排版要按「屏幕上那块区域」算，导出画面才和眼睛看到的一致。
-     以前固定按 1280×720 算：16:9 两轨时「左右排」和「上下排」面积正好相等，
-     屏幕上（很扁的区域）选的是左右排，导出却选上下排，两边对不上。 */
-  const area = (D.layoutArea && D.layoutArea.aw > 1) ? D.layoutArea : {aw: 1280, ah: 720};
-  const lay = pickLayout(parts.length, area.aw, area.ah, aspects);
-  const sc = Math.min(1280 / area.aw, 720 / area.ah);
-  const even = v => Math.max(16, Math.round(v / 2) * 2);
-  const outW = Math.max(320, Math.min(1920, even(area.aw * sc)));
-  const outH = Math.max(240, Math.min(1080, even(area.ah * sc)));
+  /* ★ 分享出去的片子是给**手机竖屏全屏**看的，画布和浏览器窗口不是一回事：
+     浏览器是横屏宽窗口，手机是全屏竖屏。所以导出固定用 1080×1920（9:16）当画布，
+     在这个画布上重算排版；算法还是同一个 pickLayout（同排统一缩放、按画面面积最大选排法），
+     只是把窗口尺寸换成手机的。
+     以前是照抄浏览器那块区域的尺寸再等比缩到 1280×720：手机上放出来是横着的一小条
+     （上下两条大黑边、画面只占中间），跟屏幕上看到的排法也对不上（用户 2026-12-08 报）。 */
+  const OUT_W = 1080, OUT_H = 1920;        // 手机竖屏全屏；要换目标尺寸改这两个数
+  const evenSz = v => Math.max(16, Math.round(v / 2) * 2);   // 宽/高：偶数且不小于 16
+  const evenXY = v => Math.max(0, Math.round(v / 2) * 2);    // 坐标：偶数（0 就是 0，别抬到 16）
+  const lay = pickLayout(parts.length, OUT_W, OUT_H, aspects, 12);
+  const outW = OUT_W, outH = OUT_H;
   return {
     tracks: parts.map(p => {
       const tr = p.tr;
@@ -5934,8 +5936,8 @@ function clipTracksPayload(t0, t1){
       };
     }),
     layout: {outW: outW, outH: outH,
-             cells: lay.cells.map(c => [Math.round(c[0] * sc), Math.round(c[1] * sc),
-                                        even(c[2] * sc), even(c[3] * sc)])}
+             cells: lay.cells.map(c => [evenXY(c[0]), evenXY(c[1]),
+                                        evenSz(c[2]), evenSz(c[3])])}
   };
 }
 

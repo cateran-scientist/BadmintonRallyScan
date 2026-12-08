@@ -391,6 +391,11 @@ def normalize_court(c):
 # offset = 该视频自己的 0:00 落在时间轴上的位置（秒，可负）。
 MAX_TRACKS = 6
 
+# 多轨合集导出到手机上播放，画布按「手机竖屏全屏」＝ 1080×1920（9:16）。
+# 浏览器窗口是横屏的，两者不是一块画布，排版要在各自的画布上分别算（用户 2026-12-08 定）。
+MULTI_W = 1080
+MULTI_H = 1920
+
 
 def normalize_tracks(st, path):
     """规范化 st['tracks']；旧项目没有 tracks 时用 st['court'] 迁移成第 1 轨的一条标定。
@@ -1970,11 +1975,31 @@ def encode_clip(path, a, e2):
     return out, outdir
 
 
-def clip_path_multi(path, a, e2, n):
+def multi_canvas(lay):
+    """多轨导出的画布尺寸。默认「手机竖屏全屏」1080×1920，前端可以传别的。"""
+    lay = lay or {}
+    try:
+        w = int(lay.get('outW') or MULTI_W)
+        h = int(lay.get('outH') or MULTI_H)
+    except (TypeError, ValueError):
+        w, h = MULTI_W, MULTI_H
+    w = max(320, min(1920, w)) & ~1
+    h = max(240, min(1920, h)) & ~1
+    return w, h
+
+
+def clip_path_multi(path, a, e2, n, size=''):
+    """多轨合集的输出路径。size 形如 '1080x1920'，写进文件名：
+
+    导出画布变了（以前照抄浏览器那块的横屏比例）必须换名字 —— api_clip_start 判缓存
+    只看「文件名 + 源视频 mtime」，名字不变的话同区间的旧版片子会被当成缓存直接返回，
+    改完导出还是老画面，看着像没生效。
+    """
     outdir = os.path.join(os.path.dirname(path), 'rallies')
     os.makedirs(outdir, exist_ok=True)
-    name = '%s_%05.1f-%05.1f_m%d.mp4' % (
-        os.path.splitext(os.path.basename(path))[0], a, e2, n)
+    name = '%s_%05.1f-%05.1f_m%d%s.mp4' % (
+        os.path.splitext(os.path.basename(path))[0], a, e2, n,
+        ('_' + size) if size else '')
     return outdir, os.path.join(outdir, name)
 
 
@@ -2004,19 +2029,16 @@ def encode_clip_multi(spec):
         raise RuntimeError('导出区间无效')
     dur = max(0.3, end - start)
     lay = spec.get('layout') or {}
-    out_w = int(lay.get('outW') or 1280) & ~1
-    out_h = int(lay.get('outH') or 720) & ~1
-    out_w = max(320, min(1920, out_w))
-    out_h = max(240, min(1080, out_h))
+    out_w, out_h = multi_canvas(lay)
     cells = lay.get('cells') or []
     if len(cells) < len(tracks):
-        cols = len(tracks) if len(tracks) <= 3 else 2
-        rows = 1 if len(tracks) <= 3 else 2
-        cw, chh = out_w // cols, out_h // rows
-        cells = [[(i % cols) * cw, (i // cols) * chh, cw, chh] for i in range(len(tracks))]
+        # 兜底（前端一定会带 layout）：一列竖排、等高 —— 竖屏画布下 pickLayout 基本都选这个
+        chh = (out_h // len(tracks)) & ~1
+        cells = [[0, i * chh, out_w, chh] for i in range(len(tracks))]
 
     main = spec.get('main') or tracks[0]['path']
-    outdir, out = clip_path_multi(main, start, end, len(tracks))
+    outdir, out = clip_path_multi(main, start, end, len(tracks),
+                                  '%dx%d' % (out_w, out_h))
     clip = clip_of(main)
     with CLIP_LOCK:
         clip.update(running=True, progress=0.0, path=None, error=None,
@@ -3057,8 +3079,9 @@ class Handler(BaseHTTPRequestHandler):
             spec['start'] = a
             spec['end'] = e2
             n = len(b['tracks'])
+            ow, oh = multi_canvas(b.get('layout') or {})
             try:
-                outdir, out = clip_path_multi(path, a, e2, n)
+                outdir, out = clip_path_multi(path, a, e2, n, '%dx%d' % (ow, oh))
             except Exception as e:
                 return self._json({'ok': False, 'error': '导出目录不可写：%s' % str(e)[:160]}, 500)
             clip = clip_of(path)
