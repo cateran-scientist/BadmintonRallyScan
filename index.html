@@ -38,6 +38,16 @@
          border:1px solid rgba(255,255,255,.55);box-shadow:0 6px 20px rgba(0,0,0,.6);
          background:#000}
   body.court-edit #videobar, body.court-edit #lives{display:none !important}
+  /* 标定中的浮条：右侧「球场标定」面板已删，退出标定/加线的入口挂在这里 */
+  #courtBar{display:none;position:absolute;left:12px;top:12px;z-index:8;align-items:center;gap:8px;
+        max-width:calc(100% - 24px);padding:5px 6px 5px 12px;border-radius:999px;
+        background:rgba(14,19,24,.92);border:1px solid #3a4552;box-shadow:0 4px 16px rgba(0,0,0,.55)}
+  body.court-edit #courtBar{display:flex}
+  #courtBar #courtInfo{font-size:12px;color:#cfd8e3;font-variant-numeric:tabular-nums;
+        white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #courtBar button{flex:none;padding:4px 12px;font-size:12.5px;border-radius:999px;background:#252c35}
+  #courtBar #courtDoneBtn{background:#2b6cb0;border-color:#3d7bbf}
+  #courtBar #courtDoneBtn:hover{background:#3182ce}
   .row label.chk{display:flex;align-items:center;gap:6px;font-size:13px;color:#cfd8e3;
                  white-space:nowrap;cursor:pointer;margin-right:4px}
   .row label.chk input{width:14px;height:14px;margin:0;accent-color:#4a8fd6}
@@ -130,13 +140,17 @@
   #tlhead .lg-evt svg{width:9px;height:11px;flex:none}
   #tlhead label{cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px;white-space:nowrap}
   #tlhead label input{margin:0}
-  #tlhead .tl-sec{color:#cfd8e3;font-weight:600;letter-spacing:.5px}
   #tlhead .tl-btn{flex:none;padding:1px 8px;font-size:12px;border-radius:5px;
         background:#252c35;border:1px solid #3a4552;color:#e6edf3;cursor:pointer}
   #tlhead .tl-btn:hover{background:#2f3844}
   #tlhead .tl-btn:disabled{opacity:.45;cursor:default}
-  #tlhead .tl-gap{flex:none;width:12px}
   #tlhead .sp{flex:1}
+  /* 图例整块靠右（左边留给折叠按钮） */
+  #tlhead .lgbar{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;
+        gap:4px 12px;justify-content:flex-end}
+  /* 折叠时间轴：只留这条标题栏（图例还在），所有轨道收起来 */
+  #tlbox.folded canvas{display:none}
+  #tlbox.folded{padding-bottom:5px}
   canvas{width:100%;height:440px;display:block;border-radius:5px;background:#10141a;cursor:crosshair}
   aside{flex:none;width:320px;border-left:1px solid var(--line);background:var(--panel2);
         display:flex;flex-direction:column;min-height:0}
@@ -291,6 +305,13 @@
       </div>
       <div id="scan"><i></i></div>
       <div id="scanBadge">机标中…</div>
+      <div id="courtBar">
+        <span id="courtInfo"></span>
+        <button id="courtAddLineBtn" type="button"
+                title="新增一条参考线（如网带），拖到目标位置后右键线指定类别">+ 线</button>
+        <button id="courtDoneBtn" type="button"
+                title="结束标定，并把这次的场地线存下来">完成标定</button>
+      </div>
       <div id="videobar">
         <button id="playBtn" class="vb-icon" type="button" title="播放 (空格)" aria-label="播放">
           <svg id="playIcon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5 20 12 7 19.5z"/></svg>
@@ -361,12 +382,9 @@
     </div>
     <div id="tlbox">
       <div id="tlhead">
-        <span class="tl-sec">视频</span>
-        <button id="tvidAdd" class="tl-btn" type="button"
-                title="加入一条视频轨道：在运行服务的这台电脑上选文件">+</button>
-        <button id="tvidAlign" class="tl-btn" type="button"
-                title="用每条轨道开头 10 秒的声音，在时间轴上前后 5 秒内找到它与第一轨对齐的位置">对齐</button>
-        <span class="tl-gap"></span>
+        <button id="tlFold" class="tl-btn" type="button"
+                title="折叠时间轴：收起所有轨道，只留这条标题栏">▾ 时间轴</button>
+        <span class="lgbar">
         <span class="lg-evt" title="发球画（空心正三角）：人标的「无声发球」和机标的「发球画」都用这个符号" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>发球画</span>
         <span class="lg-evt" title="发球声（实心正三角）：人标的有声发球与机标的击球声同形" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>发球声</span>
         <span class="lg-evt" title="击球画（空心正三角）：人标的「无声击球」用空心红三角" style="color:#ef5350"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>击球画</span>
@@ -378,6 +396,7 @@
         <span title="长回合（≥5 秒）：回合区间背景是浅红；人标、机标同一套阈值"><i class="sw" style="background-image:linear-gradient(rgba(255,104,104,.26),rgba(255,104,104,.26));background-color:#2a313a"></i>长回合</span>
         <span title="短回合（&lt;5 秒）：回合区间背景是深红；人标、机标同一套阈值"><i class="sw" style="background-image:linear-gradient(rgba(116,20,28,.55),rgba(116,20,28,.55));background-color:#2a313a"></i>短回合</span>
         <span id="lgProg" style="display:none"><i class="sw" style="background:#f5c518"></i>检测进度</span>
+        </span>
       </div>
       <canvas id="cv"></canvas>
     </div>
@@ -394,16 +413,6 @@
           <button id="clearManBtn" title="清除所有人标数据（发球 / 击球 / 邻场击球 / 死球 / 球落 / 球鞋 / 脚步 / 击球画人标），不可恢复">清除</button>
         </div>
         <div class="hint" id="manInfo">0 个</div>
-      </div>
-
-      <div class="grp">
-        <div class="name" title="开启编辑后可拖动端点或线身；右键线可指定类别">球场标定</div>
-        <div class="row">
-          <label class="chk"><input type="checkbox" id="courtShowChk"> 显示球场</label>
-          <button id="courtEditBtn" title="开启后可在画面上拖动线端点/线身，右键线可指定类别">编辑</button>
-          <button id="courtAddBtn" title="新增一条参考线（如发球底线），拖动到目标位置后右键指定类别">+ 线</button>
-        </div>
-        <div class="hint" id="courtInfo"></div>
       </div>
 
       <div class="grp">
@@ -427,6 +436,11 @@
         <div class="name">debug</div>
         <!-- 第二步姿态实验 / 地面活动（帧差）的开关已经挪到时间轴对应轨道名左侧的方框，
              不再放 debug 面板里（见 laneChk / toggleDbg）。 -->
+        <!-- 场地线叠加层（原「球场标定」一节的「显示球场」）：只控制画不画，标定入口在视频轨道右键菜单 -->
+        <div class="row">
+          <label class="chk" title="在画面上画出场地线；正在标定时无论勾没勾都会显示">
+            <input type="checkbox" id="courtShowChk"> 球场标定</label>
+        </div>
         <!-- 放大镜：鼠标在播放画面上悬停时，在光标旁边显示局部放大图（同球场标定的放大镜，
              人形框/骨架、球场线这些叠加层一起放大）。倍率按「屏幕上看到的画面」算。 -->
         <div class="row" style="align-items:center">
@@ -493,6 +507,9 @@ const D = {
   fpsPlay: false,     // 1fps 模式下是否正在推进（视频元素本身是暂停的）
   manual: [], auto: [], manEvents: [], showMan: false,
   view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
+  tlFold: false,      // 时间轴折叠（收起所有轨道，只留标题栏；见 applyTlFold）
+  vbtn: [],           // 「视频」标题行上 + / 对齐 两个小按钮的命中矩形（每次重绘重建）
+  vhover: null,       // 鼠标停在哪个小按钮上（'+' / '对齐' / null）
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
   detStopped: false,  // 用户点过「终止」→ 结束提示不要写成「检测完成」
   detectedUntil: 0,   // 自动检测已处理到的位置（用于续测）
@@ -1417,16 +1434,13 @@ const loupeCv = $('loupeCv'), loupeCtx = loupeCv.getContext('2d');
 const magCv = $('magCv'), magCtx = magCv.getContext('2d');
 /* debug 放大镜状态：on=勾选、zoom=倍率、pt=上一次悬停位置（client 坐标）、inFrame=是否在画面里 */
 const MAG = {on: false, zoom: 4, pt: null};
-const COURT_TYPES = ['left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r',
-  'center_line', 'service_far'];
+const COURT_TYPES = ['left', 'right', 'near', 'far', 'net', 'net_band', 'post_l', 'post_r'];
 const COURT_TYPE_NAMES = {left: '左边线', right: '右边线', near: '近端底线', far: '远端底线',
-  net: '球网投影', net_band: '网带', post_l: '左立柱', post_r: '右立柱',
-  center_line: '中线', service_far: '远端发球底线'};
+  net: '球网投影', net_band: '网带', post_l: '左立柱', post_r: '右立柱'};
 const COURT_COLORS = {left: 'rgba(255,70,70,.96)', right: 'rgba(255,70,70,.96)',
   near: 'rgba(255,70,70,.96)', far: 'rgba(255,70,70,.96)',
   net: 'rgba(255,70,70,.96)', net_band: 'rgba(255,70,70,.96)',
-  post_l: 'rgba(255,70,70,.96)', post_r: 'rgba(255,70,70,.96)',
-  center_line: 'rgba(255,200,60,.96)', service_far: 'rgba(255,200,60,.96)'};
+  post_l: 'rgba(255,70,70,.96)', post_r: 'rgba(255,70,70,.96)'};
 const COURT_DEFAULT = {lines: [
   {p1: [0.108, 0.675], p2: [0.905, 0.765], type: 'net'},
   {p1: [0.108, 0.495], p2: [0.905, 0.585], type: 'net_band'},
@@ -1495,8 +1509,7 @@ function normCourt(c){
     if (!best[ln.type]) best[ln.type] = {p1: [...ln.p1], p2: [...ln.p2], len: 0};
   }
   const lines = [];
-  for (const t of ['net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far',
-                   'center_line', 'service_far'])
+  for (const t of ['net', 'net_band', 'post_l', 'post_r', 'left', 'right', 'near', 'far'])
     if (best[t]) lines.push({p1: best[t].p1, p2: best[t].p2, type: t});
   const npx = c && isFinite(Number(c.net_px)) && Number(c.net_px) > 0 ? Number(c.net_px) : null;
   return {lines, netPx: npx};
@@ -3401,7 +3414,7 @@ function roiDraw(w, h){
   if (!z && courtEdit){
     roiCtx.font = '14px "Segoe UI",sans-serif'; roiCtx.textBaseline = 'top';
     roiCtx.fillStyle = 'rgba(255,120,120,.95)';
-    roiCtx.fillText('右键线设类别：左边线/右边线/球网投影/网带/左右立柱/近底线/远底线/近远发球底线', 10, 10);
+    roiCtx.fillText('右键线设类别：左边线/右边线/球网投影/网带/左右立柱/近底线/远底线', 10, 10);
   }
 }
 function drawLoupe(clientX, clientY){
@@ -3415,7 +3428,10 @@ function drawLoupe(clientX, clientY){
   }
   // ★ 用「画面矩形」而不是元素矩形：元素比画面宽时（object-fit: contain 留黑边，
   //   宽高比填错时就是这样）按元素矩形换算是错的，放大镜里看到的不是鼠标底下那块。
-  const r = mediaRect(src);
+  // ★ 并且要和 courtPointFromEvent 用同一个矩形（roiCv 自己的矩形），否则端点坐标
+  //   由 A 矩形算出、十字线由 B 矩形算出，两者会差一个常数偏移，镜里的点永远差几像素。
+  let r = roiCv.getBoundingClientRect();
+  if (!(r.width > 0) || !(r.height > 0)) r = mediaRect(src);
   const x = clientX - r.left, y = clientY - r.top;
   if (x < 0 || y < 0 || x > r.width || y > r.height){
     loupeCv.style.display = 'none'; return;
@@ -3436,15 +3452,19 @@ function drawLoupe(clientX, clientY){
     loupeCv.style.display = 'none'; return;
   }
   const scale = size / sw;
-  courtData.lines.forEach(l => {
+  courtData.lines.forEach((l, li) => {
     const a = [(l.p1[0] * vw - sx) * scale, (l.p1[1] * vh - sy) * scale];
     const b = [(l.p2[0] * vw - sx) * scale, (l.p2[1] * vh - sy) * scale];
     loupeCtx.strokeStyle = COURT_COLORS[l.type] || 'rgba(255,255,255,.8)';
     loupeCtx.lineWidth = l.type === 'net' ? 2.2 : 1.8;
     loupeCtx.beginPath(); loupeCtx.moveTo(a[0], a[1]); loupeCtx.lineTo(b[0], b[1]); loupeCtx.stroke();
-    [a, b].forEach(p => {
-      loupeCtx.beginPath(); loupeCtx.arc(p[0], p[1], 3.6, 0, Math.PI * 2);
-      loupeCtx.fillStyle = 'rgba(255,255,255,.9)'; loupeCtx.fill();
+    [a, b].forEach((p, ei) => {
+      // 正在拖的那个端点画成黄点（与 roiDraw 同色），好看清它落在十字线的哪里
+      const on = courtEdit && li === courtSel && (courtSelEnd === null || courtSelEnd === ei);
+      loupeCtx.beginPath(); loupeCtx.arc(p[0], p[1], on ? 4.4 : 3.6, 0, Math.PI * 2);
+      loupeCtx.fillStyle = on ? 'rgba(255,225,80,.98)' : 'rgba(255,255,255,.9)';
+      loupeCtx.fill();
+      if (on){ loupeCtx.strokeStyle = 'rgba(0,0,0,.75)'; loupeCtx.lineWidth = 1.2; loupeCtx.stroke(); }
     });
   });
   const cx = (vx - sx) * scale, cy = (vy - sy) * scale;
@@ -3580,8 +3600,11 @@ $('stage').addEventListener('pointerleave', () => { if (MAG.on) magHide(); });
   if (MAG.on && MAG.pt) drawMag(MAG.pt[0], MAG.pt[1]);
   requestAnimationFrame(magFrameLoop);
 })();
-function courtInfoText(){  if (courtSel < 0 || !courtData.lines[courtSel]){
-    $('courtInfo').textContent = '';
+function courtInfoText(){
+  const el = $('courtInfo');
+  if (!el) return;                       // 标定浮条可能还没建好
+  if (courtSel < 0 || !courtData.lines[courtSel]){
+    el.textContent = '';
     return;
   }
   const l = courtData.lines[courtSel];
@@ -3593,7 +3616,7 @@ function courtInfoText(){  if (courtSel < 0 || !courtData.lines[courtSel]){
   } else {
     s += '（整条线）';
   }
-  $('courtInfo').textContent = s;
+  el.textContent = s;
 }
 function saveCourtSoon(){
   clearTimeout(courtSaveT);
@@ -3618,8 +3641,11 @@ function saveCourtSoon(){
 function setCourtEdit(on){
   courtEdit = !!on;
   document.body.classList.toggle('court-edit', courtEdit);
-  $('courtEditBtn').textContent = courtEdit ? '完成' : '编辑';
-  $('courtEditBtn').classList.toggle('on', courtEdit);
+  const btn = $('courtEditBtn');           // 面板已删：浮条上的「完成标定」接管
+  if (btn){
+    btn.textContent = courtEdit ? '完成' : '编辑';
+    btn.classList.toggle('on', courtEdit);
+  }
   roiCv.style.pointerEvents = courtEdit ? 'auto' : 'none';
   roiCv.style.cursor = courtEdit ? 'move' : 'default';
   if (!courtEdit) loupeCv.style.display = 'none';
@@ -3686,12 +3712,11 @@ roiCv.addEventListener('pointerdown', e => {
 });
 roiCv.addEventListener('pointermove', e => {
   if (!courtEdit) return;
-  drawLoupe(e.clientX, e.clientY);
-  if (!courtDrag) return;
+  if (!courtDrag){ drawLoupe(e.clientX, e.clientY); return; }
   const r = roiCv.getBoundingClientRect();
   const p = courtPointFromEvent(e);
   const l = courtData.lines[courtDrag.i];
-  if (!l) return;
+  if (!l){ drawLoupe(e.clientX, e.clientY); return; }
   if (courtDrag.whole){
     const o = courtDrag.orig, s = courtDrag.start;
     const dx = p[0] - s[0], dy = p[1] - s[1];
@@ -3703,6 +3728,9 @@ roiCv.addEventListener('pointermove', e => {
     if (courtDrag.e === 0) l.p1 = q; else l.p2 = q;
   }
   courtInfoText(); roiDraw(r.width, r.height); saveCourtSoon();
+  // ★ 放大镜必须「先更新端点、后画面」：反过来画，镜里的端点会永远落后一帧，
+  //   手一停就定格在偏位上（用户报的「黄点不在十字线上」就是这个）。
+  drawLoupe(e.clientX, e.clientY);
 });
 roiCv.addEventListener('pointerup', e => {
   if (!courtDrag) return;
@@ -3843,13 +3871,14 @@ if (dbgAny()) applyPeopleAlgo();
   if (dbgAny() && !video.seeking) drawDbgOverlay();
   requestAnimationFrame(dbgFrameLoop);
 })();
-// 场地线改为纯手工标定（自动检测已移除）
-$('courtEditBtn').onclick = () => {
-  const was = courtEdit;
-  setCourtEdit(!courtEdit);
-  if (was) saveCourtSoon();          // 点「完成」＝ 落盘这次标定
+// 场地线改为纯手工标定（自动检测已移除）。右侧「球场标定」面板已删：
+// 开标定的入口在视频轨道右键菜单（新增 / 编辑 / 删除场地标线），
+// 标定期间画面上浮一条 #courtBar，里面是「+ 线」和「完成标定」。
+$('courtDoneBtn').onclick = () => {
+  setCourtEdit(false);
+  saveCourtSoon();                   // 点「完成标定」＝ 落盘这次标定
 };
-$('courtAddBtn').onclick = () => {
+$('courtAddLineBtn').onclick = () => {
   if (!courtEdit) setCourtEdit(true);
   // 在画面中间加一条水平参考线（unknown），用户拖到目标位置后右键设类别
   courtData.lines.push({p1: [0.30, 0.60], p2: [0.70, 0.60], type: 'unknown'});
@@ -5126,8 +5155,6 @@ $('playSelBtn').onclick = () => {
   const chosen = selectedRallies();
   playBatch(chosen.length ? chosen : listSorted());
 };
-$('tvidAdd').onclick = () => trackPick();
-$('tvidAlign').onclick = () => alignTracks();
 $('shareSelBtn').onclick = () => {
   const chosen = selectedRallies();
   shareBatch(chosen.length ? chosen : listSorted());
@@ -5487,7 +5514,7 @@ function openTrackMenu(i, x, localT, clientX, clientY){
     ed.onclick = ev => {
       ev.stopPropagation(); menu.style.display = 'none';
       useCourtPick(i, near); setCourtEdit(true);
-      toast('编辑 ' + fmt(c.t) + ' 起的场地标定，完成后点「完成」', 4000);
+      toast('编辑 ' + fmt(c.t) + ' 起的场地标定，完成后点画面左上角的「完成标定」', 4500);
     };
     menu.appendChild(ed);
     const del = document.createElement('div');
@@ -6273,12 +6300,46 @@ function drawThumbs(tr, ln, xa, xb){
 }
 
 /* ---------- 时间轴上的视频节：绘制 ---------- */
+/* 「视频」标题行右侧的两个小按钮（+ / 对齐）：画在画布上（原来是标题栏里的 HTML 按钮，
+   2026-12-08 挪进视频节）。命中矩形每次重绘写进 D.vbtn，见 vbtnAt。 */
+function tlMiniBtn(hits, x, y, label, tip, dis){
+  ctx.font = '10.5px "Segoe UI",sans-serif';
+  const w = Math.round(ctx.measureText(label).width + 12), h = 15;
+  const hot = !dis && D.vhover === label;      // 鼠标停在这颗按钮上：亮一点（pointermove 里置）
+  ctx.fillStyle = dis ? '#1c222a' : (hot ? '#2f3844' : '#252c35');
+  ctx.strokeStyle = hot ? '#4d5b6b' : '#3a4552'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x + .5, y + .5, w, h, 4.5);
+  else ctx.rect(x + .5, y + .5, w, h);
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = dis ? '#5b6878' : '#e6edf3';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + 6, y + h / 2 + .5);
+  hits.push({x, y, w, h, label, tip, dis});
+  return w;
+}
+function vbtnAt(x, y){
+  for (const b of (D.vbtn || [])){
+    if (x >= b.x - 2 && x <= b.x + b.w + 2 && y >= b.y - 2 && y <= b.y + b.h + 2) return b;
+  }
+  return null;
+}
 function drawVideoLanes(G){
+  D.vbtn = [];
   if (!G.tracks || !G.tracks.length) return;
   ctx.font = '11px "Segoe UI",sans-serif';
   ctx.textBaseline = 'middle';
+  const vy = G.vtitle.y + 8;
   ctx.fillStyle = '#8b97a6';
-  ctx.fillText('视频', LABX, G.vtitle.y + 8);
+  ctx.fillText('视频', LABX, vy);
+  // 「视频」右边紧跟 + / 对齐（加轨、按声音对齐）
+  let vx = LABX + ctx.measureText('视频').width + 9;
+  const vy0 = vy - 7;
+  vx += tlMiniBtn(D.vbtn, vx, vy0, '+',
+        '加入一条视频轨道：在运行服务的这台电脑上选文件', false) + 4;
+  tlMiniBtn(D.vbtn, vx, vy0, '对齐',
+        '用每条轨道开头 10 秒的声音，在时间轴上前后 5 秒内找到它与第一轨对齐的位置',
+        !!D.alignBusy || D.tracks.length < 2);
 
   for (const ln of G.tracks){
     const tr = D.tracks[ln.i];
@@ -6290,8 +6351,8 @@ function drawVideoLanes(G){
     // 左侧栏
     ctx.fillStyle = '#0c1015';
     ctx.fillRect(0, y, PADL, h);
-    // checkbox
-    const bx = LABX, by = y + h / 2 - 6;
+    // checkbox（比「视频」小标题缩进一格，看着是这一节的内容）
+    const bx = TRKX, by = y + h / 2 - 6;
     ctx.strokeStyle = tr.on ? '#4a8fd6' : '#55606e';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(bx + 0.5, by + 0.5, 11, 11);
@@ -6421,9 +6482,9 @@ function trackCtrlHit(x, y){
   if (!hit) return null;
   const tr = D.tracks[hit.i];
   const by = hit.ln.y + hit.ln.h / 2 - 6;
-  if (x >= LABX - 3 && x <= LABX + 15 && y >= by - 3 && y <= by + 15)
+  if (x >= TRKX - 3 && x <= TRKX + 15 && y >= by - 3 && y <= by + 15)
     return {kind: 'chk', i: hit.i};
-  let cx = LABX + 16;
+  let cx = TRKX + 16;
   if (hit.i > 0){
     if (x >= cx - 2 && x <= cx + 16) return {kind: 'del', i: hit.i};
     cx += 16;
@@ -6479,7 +6540,7 @@ async function alignTracks(){
   if (D.alignBusy) return toast('正在对齐，请稍候…');
   if (D.tracks.length < 2) return toast('只有一条轨道，不需要对齐', 3000);
   D.alignBusy = true;
-  $('tvidAlign').disabled = true;
+  draw();                                  // 「对齐」按钮画在时间轴上：置灰要重画一次才看得到
   const main = D.tracks[0];
   const base = OFF0();
   let done = 0, fail = 0;
@@ -6508,7 +6569,6 @@ async function alignTracks(){
     if (!done && !fail) toast('没有已勾选、有内容的轨道需要对齐', 3000);
   }finally{
     D.alignBusy = false;
-    $('tvidAlign').disabled = false;
     clampView(); draw();
   }
 }
@@ -6553,7 +6613,7 @@ function addCourtAt(i, localT){
   useCourtPick(i, k);
   setCourtEdit(true);
   saveTracksSoon(30);
-  toast('新增场地标定 @ ' + fmt(nc.t) + '：拖动端点/线身，右键线改类别，完成后点「完成」', 6000);
+  toast('新增场地标定 @ ' + fmt(nc.t) + '：拖动端点/线身，右键线改类别，完成后点画面左上角的「完成标定」', 6000);
 }
 function deleteCourtAt(i, k){
   const tr = D.tracks[i];
@@ -6572,8 +6632,10 @@ function deleteCourtAt(i, k){
 /* ---------- 时间轴 ---------- */
 let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
 /* 左侧留出勾选框（11px）+ 轨道名。PADL 要能放下最长的轨道名「地面活动（帧差）」（11px 字体 ≈ 88px）
-   → 20（name 起点）+ 88 + 留白 = 112 */
-const PADL = 156, PADR = 10, LABX = 20, CHK = 11;
+   → 20（name 起点）+ 88 + 留白 = 112。
+   §2026-12-08：视频轨道的勾选框缩进到 TRKX（看着像「视频」小标题下面的内容），
+   名字列跟着右移 12 px，PADL 一起补 12 px，别把轨道名挤窄。 */
+const PADL = 168, PADR = 10, LABX = 20, TRKX = LABX + 12, CHK = 11;
 /* t 是「第一视频本地时间」；D.view0 是「时间轴时间」。两者差一个 OFF0（主轨偏移）。
    这样既能画标注（老代码全用第一视频时间），又能让主轨自己左右挪。 */
 const xOf = t => PADL + (t + OFF0() - D.view0) / D.span * (W - PADL - PADR);
@@ -7361,6 +7423,13 @@ function laneToggleAt(y){
 cv.addEventListener('pointerdown', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   if (e.button === 2) return;              // 右键在 contextmenu 里单独处理
+  // 「视频」标题行上的 + / 对齐（画在画布上，命中见 vbtnAt）
+  const vb = vbtnAt(x, y);
+  if (vb && e.button === 0){
+    e.preventDefault();
+    if (!vb.dis){ if (vb.label === '+') trackPick(); else alignTracks(); }
+    return;
+  }
   const th = trackHit(x, y);
   if (th){
     if (x < PADL){                         // 左栏控件：勾选 / 静音 / 删轨（按下即生效，不等 pointerup）
@@ -7420,10 +7489,13 @@ cv.addEventListener('pointermove', e => {
     }
     return;
   }
+  const vb2 = vbtnAt(x, y);
+  D.vhover = (vb2 && !vb2.dis) ? vb2.label : null;
   const tc = trackCtrlHit(x, y);
-  cv.style.cursor = tc ? 'pointer'
+  cv.style.cursor = (vb2 && !vb2.dis) ? 'pointer' : tc ? 'pointer'
     : (trackHit(x, y) && x >= PADL) ? 'ew-resize'
     : (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
+  cv.title = vb2 ? vb2.tip : '';
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
@@ -7504,7 +7576,7 @@ cv.addEventListener('contextmenu', e => {
   }
   openManMenu(tOf(x), x, e.clientX, e.clientY);
 });
-cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; draw(); });
+cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; D.vhover = null; draw(); });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   if (!D.path) return;
@@ -7707,6 +7779,24 @@ window.addEventListener('beforeunload', () => {
 function escapeHtml(s){
   return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
+
+/* ---------- 时间轴折叠 ---------- */
+/* 标题栏左侧的「▾ 时间轴」：折叠 = 只收起轨道画布，标题栏（图例、这个按钮）还留着，
+   方便再点开。状态跟「显示球场」「debug 叠加层」一样记在 localStorage，刷新后保持。 */
+function applyTlFold(on, persist){
+  on = !!on;
+  D.tlFold = on;
+  $('tlbox').classList.toggle('folded', on);
+  const b = $('tlFold');
+  b.textContent = (on ? '▸ ' : '▾ ') + '时间轴';
+  b.title = on ? '展开时间轴：显示所有轨道'
+               : '折叠时间轴：收起所有轨道，只留这条标题栏';
+  if (!on) fitCanvas();                    // 展开要重新量一次画布尺寸（折叠时它被 display:none）
+  applyLayout();                           // 时间轴变高/变矮，画面区跟着重排
+  if (persist){ try{ localStorage.setItem('tl.fold', on ? '1' : '0'); }catch(_){} }
+}
+$('tlFold').onclick = () => applyTlFold(!D.tlFold, true);
+try{ if (localStorage.getItem('tl.fold') === '1') applyTlFold(true, false); }catch(_){}
 
 /* ---------- 启动 ---------- */
 window.addEventListener('resize', fitCanvas);
