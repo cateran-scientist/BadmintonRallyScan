@@ -179,10 +179,7 @@
   canvas{width:100%;height:440px;display:block;border-radius:5px;background:#10141a;cursor:crosshair}
   aside{flex:none;width:320px;border-left:1px solid var(--line);background:var(--panel2);
         display:flex;flex-direction:column;min-height:0}
-  #sideTop{padding:12px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
-  .grp{border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:7px;
-       background:#1b2128}
-  .grp .name{font-size:12px;color:var(--dim);letter-spacing:.3px}
+  /* .grp / .name 是旧右栏面板的样式，面板搬进菜单条后控件直接用 .row / .mpanel，这里已无用 */
   .row{display:flex;gap:6px}
   .row button{flex:1}
   /* 人员调试算法下拉框：不参与等宽拉伸 */
@@ -297,9 +294,10 @@
   .mb.open .mbt i{opacity:1}
   /* 机标正在跑：菜单项变黄，收起也能看见 */
   .mb.busy .mbt{color:#f5c518}
-  .mpanel{display:none;position:absolute;left:0;top:100%;min-width:268px;z-index:70;
+  .mpanel{display:none;position:absolute;left:0;top:100%;min-width:282px;z-index:70;
           padding:10px;border:1px solid #33404e;border-radius:0 0 8px 8px;background:#1b2128;
           box-shadow:0 14px 34px rgba(0,0,0,.62)}
+  #pAuto{min-width:300px}
   .mb.open .mpanel{display:flex;flex-direction:column;gap:8px}
   .mpanel .mrow{display:flex;align-items:center;gap:8px}
   .mpanel .mrow button{flex:0 0 auto;padding:5px 10px;font-size:12.5px}
@@ -7160,7 +7158,7 @@ function vnameAt(x, y){
   }
   return null;
 }
-/* ---------- 视频轨道左栏的图标（眼睛 / 对齐 / 删轨） ---------- */
+/* ---------- 视频轨道左栏的图标（眼睛 / 喇叭 / 垃圾桶 / 对齐） ---------- */
 /* 以前左栏是「勾选框 + - + 喇叭」，勾选框容易被读成「选中这条轨道」，
    而它真正的含义是「这个机位的画面要不要显示」→ 改成睁眼 / 闭眼。
    「对齐」以前是标题行上一颗按钮（一按把全部轨道都对齐），现在挪到每条轨道左侧，
@@ -7170,18 +7168,42 @@ function trkHot(i, kind){
   return !!(D.trkHot && D.trkHot.i === i && D.trkHot.kind === kind);
 }
 /* 左栏控件的位置：画图和命中都用这一份，免得两边各算一套越走越偏。
-   主轨没有「对齐 / 减号」两颗图标，但**位置照样留空**——不然主轨的喇叭会往左跳，
+   2026-12-08 晚：顺序按用户要求改成「眼睛 → 喇叭 → 垃圾桶 → 对齐」。
+   主轨没有「垃圾桶 / 对齐」两颗图标，但**位置照样留空**——不然主轨后的名字会往左跳，
    几行轨道竖着看就对不齐了。 */
 function trkCtrlRects(i){
   let x = TRKX;
   const r = {chk: [x, EYE_W]};
   x += EYE_W + 4;
-  if (i > 0) r.align = [x, ALN_W];
-  x += ALN_W + 4;
+  r.mute = [x, MUTE_W];
+  x += MUTE_W + 4;
   if (i > 0) r.del = [x, DEL_W];
   x += DEL_W + 3;
-  r.mute = [x, MUTE_W];
+  if (i > 0) r.align = [x, ALN_W];
+  x += ALN_W;                      // 无额外间隔：图标框内右侧本来就有 ~2 px 余白
+  r.nameX = x + 2;                 // 轨道名从这开始（所有行都对得齐，且和旧版同一 x）
   return r;
+}
+/* 喇叭（静音开关）：出声 = 蓝色喇叭 + 一道弧，静音 = 灰喇叭 + 斜杠 */
+function drawMuteIcon(x, cy, muted, hot){
+  const col = muted ? (hot ? '#7b8798' : '#5b6878') : (hot ? '#c3e3ff' : '#9fd0ff');
+  const mx = x + 7;
+  ctx.save();
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(mx - 5, cy - 2.5); ctx.lineTo(mx - 2, cy - 2.5);
+  ctx.lineTo(mx + 1.5, cy - 6); ctx.lineTo(mx + 1.5, cy + 6);
+  ctx.lineTo(mx - 2, cy + 2.5); ctx.lineTo(mx - 5, cy + 2.5);
+  ctx.closePath(); ctx.fill();
+  ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+  if (muted){
+    ctx.strokeStyle = '#c26a6a';
+    ctx.beginPath(); ctx.moveTo(mx + 3, cy - 4); ctx.lineTo(mx + 7, cy + 4); ctx.stroke();
+  } else {
+    ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.arc(mx + 1, cy, 4.5, -0.8, 0.8); ctx.stroke();
+  }
+  ctx.restore();
 }
 function drawEyeIcon(x, yTop, on, hot){
   const cy = yTop + EYE_H / 2, cx = x + EYE_W / 2;
@@ -7205,31 +7227,56 @@ function drawEyeIcon(x, yTop, on, hot){
   }
   ctx.restore();
 }
+/* 「对齐」：原来是「两侧朝内的箭头夹一条竖线」，看着像左右移动/收窄 → 换掉。
+   现在画的是声音波形（这个功能就是「用它开头 10 秒的声音，去第一轨找最像的位置」），
+   全是竖条、没有横向箭头，不会再被读成「左右挪」。
+   （试过「中央对齐轴 + 两条横线」和「磁铁」，在 12 px 高下分别糊成「干」和「拱门」，弃用） */
 function drawAlignIcon(x, yTop, hot, busy){
-  const cy = yTop + ALN_H / 2, cx = x + ALN_W / 2;
+  const cy = yTop + ALN_H / 2;
   const col = busy ? '#4b6a5b' : (hot ? '#b0f2d2' : '#7fd3a8');
   ctx.save();
-  ctx.strokeStyle = col; ctx.fillStyle = col;
-  ctx.lineWidth = 1.4; ctx.lineCap = 'round';
-  ctx.beginPath();                       // 中间那条基准竖线
-  ctx.moveTo(cx + .5, yTop + .5); ctx.lineTo(cx + .5, yTop + ALN_H - .5); ctx.stroke();
-  ctx.beginPath();                       // 两侧朝内的箭头：把这条推回基准
-  ctx.moveTo(x + .8, cy); ctx.lineTo(cx - 3.2, cy);
-  ctx.moveTo(x + ALN_W - .8, cy); ctx.lineTo(cx + 3.2, cy);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(cx - 3.2, cy); ctx.lineTo(cx - 6.6, cy - 2.4); ctx.lineTo(cx - 6.6, cy + 2.4);
-  ctx.closePath(); ctx.fill();
-  ctx.beginPath();
-  ctx.moveTo(cx + 3.2, cy); ctx.lineTo(cx + 6.6, cy - 2.4); ctx.lineTo(cx + 6.6, cy + 2.4);
-  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+  const bars = [[x + 2.8, 6.5], [x + 6.8, 11.5], [x + 10.8, 8]];
+  for (const b of bars){
+    ctx.beginPath();
+    ctx.moveTo(b[0], cy - b[1] / 2); ctx.lineTo(b[0], cy + b[1] / 2);
+    ctx.stroke();
+  }
   ctx.restore();
 }
+/* 「删轨」：原来是「−」，容易被读成缩小/折叠 → 换成垃圾桶。
+   （只删轨道不删视频文件，tooltip 里写明；场地标定会跟着一起删） */
 function drawDelIcon(x, cy, hot){
+  const col = hot ? '#ec9c9c' : '#c26a6a';
+  const w = DEL_W;
   ctx.save();
-  ctx.strokeStyle = hot ? '#ec9c9c' : '#c26a6a';
-  ctx.lineWidth = 1.9; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(x + 3, cy); ctx.lineTo(x + 10, cy); ctx.stroke();
+  ctx.strokeStyle = col; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // 提手
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.moveTo(x + 4.6, cy - 4.9);
+  ctx.lineTo(x + 4.6, cy - 6.1);
+  ctx.lineTo(x + w - 4.6, cy - 6.1);
+  ctx.lineTo(x + w - 4.6, cy - 4.9);
+  ctx.stroke();
+  // 盖子
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(x + 1.2, cy - 4.2); ctx.lineTo(x + w - 1.2, cy - 4.2);
+  ctx.stroke();
+  // 桶身（上宽下窄）
+  ctx.beginPath();
+  ctx.moveTo(x + 2.4, cy - 2.6);
+  ctx.lineTo(x + 3.4, cy + 5.6);
+  ctx.lineTo(x + w - 3.4, cy + 5.6);
+  ctx.lineTo(x + w - 2.4, cy - 2.6);
+  ctx.stroke();
+  // 桶内两道竖纹
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.moveTo(x + 5.2, cy - 1.1); ctx.lineTo(x + 5.4, cy + 4.2);
+  ctx.moveTo(x + w - 5.2, cy - 1.1); ctx.lineTo(x + w - 5.4, cy + 4.2);
+  ctx.stroke();
   ctx.restore();
 }
 function drawVideoLanes(G){
@@ -7260,29 +7307,16 @@ function drawVideoLanes(G){
     // 左栏图标（比「视频」小标题缩进一格，看着是这一节的内容）
     const cy = y + h / 2;
     const R = trkCtrlRects(ln.i);
+    // 顺序：眼睛 → 喇叭 → 垃圾桶 → 对齐（2026-12-08 按用户要求定）
     // 眼睛：睁眼=参与播放，闭眼=隐藏（原来是勾选框）
     drawEyeIcon(R.chk[0], cy - EYE_H / 2, tr.on, trkHot(ln.i, 'chk'));
-    // 对齐 + 「-」只给非主轨
-    if (R.align){
-      drawAlignIcon(R.align[0], cy - ALN_H / 2, trkHot(ln.i, 'align'), D.alignBusy === ln.i);
+    drawMuteIcon(R.mute[0], cy, tr.muted, trkHot(ln.i, 'mute'));
+    // 垃圾桶 + 对齐只给非主轨
+    if (R.del){
       drawDelIcon(R.del[0], cy, trkHot(ln.i, 'del'));
+      drawAlignIcon(R.align[0], cy - ALN_H / 2, trkHot(ln.i, 'align'), D.alignBusy === ln.i);
     }
-    // 喇叭
-    ctx.fillStyle = tr.muted ? '#5b6878' : '#9fd0ff';
-    const mx = R.mute[0] + 7, my = cy;
-    ctx.beginPath();
-    ctx.moveTo(mx - 5, my - 2.5); ctx.lineTo(mx - 2, my - 2.5);
-    ctx.lineTo(mx + 1.5, my - 6); ctx.lineTo(mx + 1.5, my + 6);
-    ctx.lineTo(mx - 2, my + 2.5); ctx.lineTo(mx - 5, my + 2.5);
-    ctx.closePath(); ctx.fill();
-    if (tr.muted){
-      ctx.strokeStyle = '#c26a6a'; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(mx + 3, my - 4); ctx.lineTo(mx + 7, my + 4); ctx.stroke();
-    } else {
-      ctx.strokeStyle = '#9fd0ff'; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(mx + 1, my, 4.5, -0.8, 0.8); ctx.stroke();
-    }
-    let cx = R.mute[0] + MUTE_W + 2;
+    let cx = R.nameX;
     // 名字：栏宽放不下时用「…」截断，命中矩形记进 D.vname，hover 显示全名
     ctx.fillStyle = ln.i === 0 ? '#e6edf3' : '#cfd8e3';
     ctx.font = '11.5px "Segoe UI",sans-serif';
@@ -7411,7 +7445,7 @@ function trackCtrlHit(x, y){
   const cy = hit.ln.y + hit.ln.h / 2;
   const R = trkCtrlRects(hit.i);
   // 竖向放宽到整行（图标只有 12 px 高，按图标本身点不中）
-  for (const kind of ['chk', 'align', 'del', 'mute']){
+  for (const kind of ['chk', 'mute', 'del', 'align']){
     const r = R[kind];
     if (!r) continue;
     if (x >= r[0] - 2 && x <= r[0] + r[1] + 2 && y >= cy - 9 && y <= cy + 9)
@@ -7567,8 +7601,10 @@ let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
    → 20（name 起点）+ 88 + 留白 = 112。
    §2026-12-08：视频轨道的勾选框缩进到 TRKX（看着像「视频」小标题下面的内容），
    名字列跟着右移 12 px，PADL 一起补 12 px，别把轨道名挤窄。
-   §2026-12-08 晚：视频轨道左栏多了一颗「对齐」图标（眼睛 15 + 对齐 14 + 减号 13 + 喇叭 18，
-   再加间隔共 73 px），PADL 从 168 补到 192，视频轨道名的可用宽度保持原样。 */
+   §2026-12-08 晚：视频轨道左栏又加了「对齐」图标（眼睛 15 + 喇叭 18 + 垃圾桶 13 + 对齐 14，
+   再加间隔共 73 px），PADL 从 168 补到 192，视频轨道名的可用宽度保持原样。
+   §2026-12-08 夜：图标顺序改成「眼睛 → 喇叭 → 垃圾桶 → 对齐」，总宽不变，nameX 由
+   trkCtrlRects() 统一给，别再各处另算。 */
 const PADL = 192, PADR = 10, LABX = 20, TRKX = LABX + 12, CHK = 11;
 /* t 是「第一视频本地时间」；D.view0 是「时间轴时间」。两者差一个 OFF0（主轨偏移）。
    这样既能画标注（老代码全用第一视频时间），又能让主轨自己左右挪。 */
@@ -8938,6 +8974,11 @@ async function projectClose(){
   if (!PROJ.open) return;
   if (!confirm('关闭项目？\n\n所有内容都是随标随存的：有文件名的项目已经写回原文件。')) return;
   try{ await projPost('/api/project/close'); }catch(e){}
+  // 关掉的项目不能再被「上次用的项目」自动打开，否则一刷新又回来了
+  try{
+    localStorage.removeItem('tl.lastProject');
+    sessionStorage.removeItem('tn_tab_proj');
+  }catch(e){}
   // 关完直接重载：画面上还挂着几百处跟这个项目绑定的状态，重载最干净
   location.reload();
 }
@@ -8997,11 +9038,10 @@ function collectUI(){
 
 function applyUI(ui, t){
   if (!ui || typeof ui !== 'object') return;
+  applyingUI = true;        // 还原过程中别把半套状态存回去
+  try{
   /* --- 播放条 --- */
   if (RATES.includes(+ui.rate)) setRate(+ui.rate);
-  if (ui.fpsMode != null && !!ui.fpsMode !== !!D.fpsMode && typeof setFpsMode === 'function'){
-    setFpsMode(!!ui.fpsMode);
-  }
   if (ui.volume != null) video.volume = Math.max(0, Math.min(1, +ui.volume || 0));
   if (ui.muted != null){
     D.userMuted = !!ui.muted;
@@ -9082,16 +9122,18 @@ function applyUI(ui, t){
       }
     }
   }
+  } finally { applyingUI = false; }
 }
 
 /* 改一个开关就立刻把 ui 存回服务端（顺带写项目文件），不用等下一次 3 s 轮询。
    ★ 这里必须用 var：setRate() 在页面初始化时就会调用它，那时脚本还没跑到这一行，
      用 let 会撞「Cannot access 'uiSaveT' before initialization」。 */
-var uiSaveT = 0;
+var uiSaveT = 0, applyingUI = false;
 function saveUISoon(delay){
+  if (applyingUI) return;          // 正在还原项目里的界面现场，别把半套状态存回去
   clearTimeout(uiSaveT);
   uiSaveT = setTimeout(() => {
-    if (!D.path) return;
+    if (!D.path || applyingUI) return;
     fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({path: D.path, ui: collectUI()})}).catch(() => {});
   }, delay == null ? 400 : delay);
