@@ -3284,7 +3284,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'ok': False, 'error': '视频路径无效'}, 400)
         try:
             t = float(b.get('t') or 0)       # 第一视频里「B 起点」当前大致对应的时刻
-            win = max(0.5, min(10.0, float(b.get('win') or 5)))
+            win = max(0.5, min(30.0, float(b.get('win') or 5)))
             dur = max(2.0, min(20.0, float(b.get('dur') or 10)))
         except (TypeError, ValueError):
             return self._json({'ok': False, 'error': '参数无效'}, 400)
@@ -3292,9 +3292,13 @@ class Handler(BaseHTTPRequestHandler):
             import numpy as np
         except Exception:
             return self._json({'ok': False, 'error': '缺少 numpy，无法对齐'}, 500)
+        # ★ 搜索窗必须真的是 [t-win, t+win]：只写 dur+2*win 时，t < win 的情况下
+        #   t0 被夹到 0，多出来的长度全落在后面（变成「往后搜 2*win」），
+        #   lag 能返回 36 s 这种超出 ±30 的值。这里按窗口上界 t1 取长度。
         t0 = max(0.0, t - win)
+        t1 = t + win
         try:
-            x = _pcm16(a, t0, dur + 2 * win)
+            x = _pcm16(a, t0, (t1 - t0) + dur)
             y = _pcm16(bb, 0.0, dur)
         except Exception as e:
             return self._json({'ok': False, 'error': '取音频失败：%s' % str(e)[:160]}, 500)
