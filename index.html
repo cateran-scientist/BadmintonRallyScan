@@ -54,7 +54,7 @@
   #courtBar #courtDoneBtn:hover{background:#3182ce}
   /* 满窗标定（编辑 / 新增球场标定）：把这条轨道的**原片**（不裁剪）铺满整个浏览器窗口。
      header / 右栏 / 时间轴 / 播放条全部让位，右上角只留「取消 / 保存」。 */
-  body.court-max header,body.court-max aside,body.court-max #tlbox,
+  body.court-max header,body.court-max #menubar,body.court-max aside,body.court-max #tlbox,
   body.court-max #videobar,body.court-max #lives,body.court-max #scan,
   body.court-max #scanBadge{display:none !important}
   body.court-max #left{height:100vh}
@@ -277,19 +277,144 @@
   #courtNameBox .err{color:#ff8a8a;font-size:11.5px;min-height:15px;margin-top:5px}
   #courtNameBox .btns{display:flex;gap:8px;justify-content:flex-end}
   #courtNameBox .btns button{padding:5px 14px;font-size:12.5px}
+
+  /* ---------- 标题栏 + 菜单条 ---------- */
+  /* 标题栏：左边固定标题，中间项目名（当前在编哪个项目），右边视频信息 */
+  #projName{font-size:13.5px;font-weight:600;color:#fff;padding-left:12px;
+            border-left:1px solid var(--line);max-width:42vw;white-space:nowrap;
+            overflow:hidden;text-overflow:ellipsis;flex:none}
+  #projName.none{color:#7f8b99;font-weight:400}
+  #projName .dot{color:#f5c518;font-size:11px;margin-left:2px}
+  /* 菜单条：原来右栏的人标 / 机标 / debug 三节搬到这里当三组菜单 */
+  #menubar{flex:none;display:flex;align-items:stretch;gap:1px;padding:0 6px;
+           background:#141a21;border-bottom:1px solid var(--line);position:relative;z-index:60}
+  .mb{position:relative;display:flex}
+  .mbt{display:flex;align-items:center;gap:6px;background:none;border:0;border-radius:0;
+       padding:6px 12px 7px;font-size:13px;color:#c3cedb;cursor:pointer;font-family:inherit}
+  .mbt i{font-style:normal;font-size:9px;opacity:.55;transform:translateY(1px)}
+  .mbt:hover{background:#1e2731;color:#fff}
+  .mb.open .mbt{background:#243040;color:#fff}
+  .mb.open .mbt i{opacity:1}
+  /* 机标正在跑：菜单项变黄，收起也能看见 */
+  .mb.busy .mbt{color:#f5c518}
+  .mpanel{display:none;position:absolute;left:0;top:100%;min-width:268px;z-index:70;
+          padding:10px;border:1px solid #33404e;border-radius:0 0 8px 8px;background:#1b2128;
+          box-shadow:0 14px 34px rgba(0,0,0,.62)}
+  .mb.open .mpanel{display:flex;flex-direction:column;gap:8px}
+  .mpanel .mrow{display:flex;align-items:center;gap:8px}
+  .mpanel .mrow button{flex:0 0 auto;padding:5px 10px;font-size:12.5px}
+  .mi{display:flex;align-items:center;justify-content:space-between;gap:20px;width:100%;
+      background:none;border:0;border-radius:6px;padding:6px 9px;font-size:12.8px;
+      color:#e6edf3;cursor:pointer;text-align:left;font-family:inherit}
+  .mi:hover{background:#2b3644}
+  .mi:disabled{opacity:.4;cursor:not-allowed}
+  .mi kbd{font-family:inherit;font-size:11px;color:#7f8b99;letter-spacing:.2px}
+  .msep{height:1px;background:var(--line);margin:2px 4px}
+  .mhint{font-size:11.5px;color:var(--dim);line-height:1.55;padding:0 4px}
+  /* 菜单条右侧的状态区：人标几个 / 机标进度，不展开菜单也能看到 */
+  #barStatus{margin-left:auto;display:flex;align-items:center;gap:12px;padding:0 6px;
+             font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;min-width:0}
+  #barStatus b{color:#e6edf3;font-weight:600}
+  #barStatus .run{color:#f5c518}
+  /* 右栏现在只剩回合列表：窄一点，把宽度让给画面 */
+  aside{width:296px}
 </style>
 </head>
 <body>
 
 <header>
   <h1>羽毛球视频回合自动检测</h1>
-  <span id="vname">未打开视频</span>
+  <span id="projName">未打开项目</span>
+  <span id="vname"></span>
 </header>
+
+<!-- 菜单条：文件 / 人标 / 机标 / debug。
+     原来右栏的三节（人标、机标、debug）整块搬到这里，控件 id 一个没改，
+     所以绑在 id 上的所有逻辑照旧；右边留一块状态区（人标几个、机标进度）。 -->
+<nav id="menubar">
+  <div class="mb" id="mbFile">
+    <button class="mbt" type="button">文件<i>▾</i></button>
+    <div class="mpanel" id="pFile">
+      <button class="mi" id="projNewBtn" type="button">新建项目…<kbd>Ctrl+N</kbd></button>
+      <button class="mi" id="projOpenBtn" type="button">打开项目…<kbd>Ctrl+O</kbd></button>
+      <button class="mi" id="projSaveBtn" type="button">保存项目<kbd>Ctrl+S</kbd></button>
+      <button class="mi" id="projSaveAsBtn" type="button">另存为…<kbd>Ctrl+Shift+S</kbd></button>
+      <div class="msep"></div>
+      <button class="mi" id="projRenameBtn" type="button">重命名项目…</button>
+      <button class="mi" id="projCloseBtn" type="button">关闭项目</button>
+      <div class="msep"></div>
+      <div class="mhint" id="projFileHint">还没有打开项目</div>
+    </div>
+  </div>
+
+  <div class="mb" id="mbMan">
+    <button class="mbt" type="button">人标<i>▾</i></button>
+    <div class="mpanel" id="pMan">
+      <div class="row modes">
+        <label class="mode" id="manModeWrap" title="勾选后启用快捷键标注；时间轴最上方显示「人标」轨道，可点击增改删事件&#10;&#10;快捷键：&#10;1 无声发球　2 有声发球&#10;3 无声击球　4 有声击球&#10;5 邻场击球　6 死球&#10;7 练球开始　8 练球结束"><input type="checkbox" id="manMode"> 人标</label>
+        <button id="clearManBtn" title="清除所有人标数据（发球 / 击球 / 邻场击球 / 死球 / 球落 / 球鞋 / 脚步 / 击球画人标），不可恢复">清除</button>
+      </div>
+      <div class="hint" id="manInfo">0 个</div>
+      <div class="mhint">快捷键：1 无声发球　2 有声发球　3 无声击球　4 有声击球<br>5 邻场击球　6 死球　7 练球开始　8 练球结束</div>
+    </div>
+  </div>
+
+  <div class="mb" id="mbAuto">
+    <button class="mbt" type="button">机标<i>▾</i></button>
+    <div class="mpanel" id="pAuto">
+      <div class="row">
+        <button id="detectBtn" title="从当前播放位置检测到片尾，再回到开头补扫到当前位置">机标</button>
+        <button id="clearAutoBtn" title="清除全部机标数据：机标回合、击球声、发球画、死球画、声音频谱；人标保留">清除</button>
+      </div>
+      <div class="hint" id="detMemo"></div>
+      <div id="prog">
+        <div class="bar"><i id="progBar"></i></div>
+        <div class="hint" id="progText"></div>
+        <div class="row">
+          <button id="pauseBtn">暂停</button>
+          <button id="stopBtn">终止</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="mb" id="mbDbg">
+    <button class="mbt" type="button">debug<i>▾</i></button>
+    <div class="mpanel" id="pDbg">
+      <!-- 第二步姿态实验 / 地面活动（帧差）的开关在时间轴对应轨道名左侧的方框里，
+           不在这里（见 laneChk / toggleDbg）。 -->
+      <div class="row">
+        <label class="chk" title="在画面上画出场地线；正在标定时无论勾没勾都会显示">
+          <input type="checkbox" id="courtShowChk"> 球场标定</label>
+      </div>
+      <div class="row" style="align-items:center">
+        <label class="chk" style="margin-right:auto"
+               title="鼠标在播放画面上悬停时，在光标旁显示局部放大图；人形框/骨架、球场线一起放大">
+          <input type="checkbox" id="magChk"> 放大镜</label>
+        <select id="magSel" title="放大倍率（相对画面上看到的尺寸）"
+                style="flex:none;background:#252c35;color:#e6edf3;border:1px solid #3a4552;border-radius:4px;padding:2px 4px;font-size:12px">
+          <option value="2">2×</option>
+          <option value="4" selected>4×</option>
+          <option value="6">6×</option>
+          <option value="8">8×</option>
+          <option value="10">10×</option>
+          <option value="12">12×</option>
+          <option value="16">16×</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="hint" id="diffInfo" title="俯视 48×96 二值变化区域面积（按位置加权、平方归一）"></span>
+      </div>
+    </div>
+  </div>
+
+  <div id="barStatus"></div>
+</nav>
 
 <main>
   <section id="left">
     <div id="stage" tabindex="0">
-      <div id="empty">点击右侧「打开视频」选择文件</div>
+      <div id="empty">从「文件 → 新建项目」开始：选一条视频，或打开已有项目</div>
       <video id="v" preload="auto" playsinline></video>
       <div id="mtracks" aria-hidden="true"></div>
       <canvas id="roiCv" aria-hidden="true"></canvas>
@@ -455,66 +580,6 @@
   </section>
 
   <aside>
-    <div id="sideTop">
-      <button id="openBtn">打开视频</button>
-
-      <div class="grp">
-        <div class="name">人标</div>
-        <div class="row modes">
-          <label class="mode" id="manModeWrap" title="勾选后启用快捷键标注；时间轴最上方显示「人标」轨道，可点击增改删事件&#10;&#10;快捷键：&#10;1 无声发球　2 有声发球&#10;3 无声击球　4 有声击球&#10;5 邻场击球　6 死球&#10;7 练球开始　8 练球结束"><input type="checkbox" id="manMode"> 人标</label>
-          <button id="clearManBtn" title="清除所有人标数据（发球 / 击球 / 邻场击球 / 死球 / 球落 / 球鞋 / 脚步 / 击球画人标），不可恢复">清除</button>
-        </div>
-        <div class="hint" id="manInfo">0 个</div>
-      </div>
-
-      <div class="grp">
-        <div class="name">机标</div>
-        <div class="row">
-          <button id="detectBtn" title="从当前播放位置检测到片尾，再回到开头补扫到当前位置">机标</button>
-          <button id="clearAutoBtn" title="清除全部机标数据：机标回合、击球声、发球画、死球画、声音频谱；人标保留">清除</button>
-        </div>
-        <div class="hint" id="detMemo"></div>
-        <div id="prog">
-          <div class="bar"><i id="progBar"></i></div>
-          <div class="hint" id="progText"></div>
-          <div class="row">
-            <button id="pauseBtn">暂停</button>
-            <button id="stopBtn">终止</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="grp">
-        <div class="name">debug</div>
-        <!-- 第二步姿态实验 / 地面活动（帧差）的开关已经挪到时间轴对应轨道名左侧的方框，
-             不再放 debug 面板里（见 laneChk / toggleDbg）。 -->
-        <!-- 场地线叠加层（原「球场标定」一节的「显示球场」）：只控制画不画，标定入口在视频轨道右键菜单 -->
-        <div class="row">
-          <label class="chk" title="在画面上画出场地线；正在标定时无论勾没勾都会显示">
-            <input type="checkbox" id="courtShowChk"> 球场标定</label>
-        </div>
-        <!-- 放大镜：鼠标在播放画面上悬停时，在光标旁边显示局部放大图（同球场标定的放大镜，
-             人形框/骨架、球场线这些叠加层一起放大）。倍率按「屏幕上看到的画面」算。 -->
-        <div class="row" style="align-items:center">
-          <label class="chk" style="margin-right:auto"
-                 title="鼠标在播放画面上悬停时，在光标旁显示局部放大图；人形框/骨架、球场线一起放大">
-            <input type="checkbox" id="magChk"> 放大镜</label>
-          <select id="magSel" title="放大倍率（相对画面上看到的尺寸）"
-                  style="flex:none;background:#252c35;color:#e6edf3;border:1px solid #3a4552;border-radius:4px;padding:2px 4px;font-size:12px">
-            <option value="2">2×</option>
-            <option value="4" selected>4×</option>
-            <option value="6">6×</option>
-            <option value="8">8×</option>
-            <option value="10">10×</option>
-            <option value="12">12×</option>
-            <option value="16">16×</option>
-          </select>
-        </div>
-        <div class="row">
-          <span class="hint" id="diffInfo" title="俯视 48×96 二值变化区域面积（按位置加权、平方归一）"></span>
-        </div>
-      </div>
-    </div>
 
     <div id="listHead"><b>回合列表</b><span id="listCount"></span>
       <span style="margin-left:auto">时长×拍数 ↓</span></div>
@@ -560,9 +625,10 @@ const D = {
   manual: [], auto: [], manEvents: [], showMan: false,
   view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
   tlFold: false,      // 时间轴折叠（收起所有轨道，只留标题栏；见 applyTlFold）
-  vbtn: [],           // 「视频」标题行上 + / 对齐 两个小按钮的命中矩形（每次重绘重建）
+  vbtn: [],           // 「视频」标题行上「+」小按钮的命中矩形（每次重绘重建）
   vname: [],          // 视频轨道名的命中矩形（名字被「…」截断时 hover 显示全名，见 vnameAt）
-  vhover: null,       // 鼠标停在哪个小按钮上（'+' / '对齐' / null）
+  vhover: null,       // 鼠标停在「+」上（'+' / null）
+  trkHot: null,       // 鼠标停在哪条轨道的哪个图标上（{kind,i} / null，见 trackCtrlHit）
   det: null,          // {start,end,processed,progress,running,paused,in_rally,other}
   detStopped: false,  // 用户点过「终止」→ 结束提示不要写成「检测完成」
   detectedUntil: 0,   // 自动检测已处理到的位置（用于续测）
@@ -627,7 +693,7 @@ const D = {
   courtMove: null,           // 「移动球场标定」：{i, k, x}，等鼠标点左右落点（改生效时间）
   /* 项目时钟：主视频没有内容的区间，由它按墙钟推进播放头（见 clockTick） */
   clk: {on: false, t: 0, wall: 0, raf: 0, rep: 0, playTry: 0},
-  alignBusy: false
+  alignBusy: null            // 正在对齐哪条轨道（轨道下标 / null）；对齐图标据此置灰
 };
 
 /* ---------- 通用 ---------- */
@@ -964,6 +1030,7 @@ function saveVolState(){
     localStorage.setItem('tl.volume', String(video.volume));
     localStorage.setItem('tl.muted', D.userMuted ? '1' : '0');
   }catch(_){}
+  saveUISoon(600);          // 音量 / 静音也进项目文件
 }
 $('vol').oninput = e => {
   video.volume = +e.target.value;
@@ -1160,6 +1227,7 @@ function setRate(rate){
     rate = applied; D.rate = applied;
   }
   try{ localStorage.setItem('tl.rate', String(rate)); }catch(_){}
+  saveUISoon(600);                     // 速度也进项目文件
   // 只有勾选「保音高」才做音高保持：≥0.5× 用浏览器自带（可用），
   // 0.25× 用服务端生成的 rubberband 慢放音轨（浏览器自带在 4× 拉伸下会吞样本）。
   const pp = !!D.preservePitch;
@@ -3509,7 +3577,11 @@ function roiDrawCourt(w, h, active, el){
     roiCtx.fillText('近区', nc[0] * w, nc[1] * h);
 
     const vol = courtVolume(z, (el && el.videoWidth) || 0, (el && el.videoHeight) || 0);
-    if (vol){
+    /* ★ 编辑标定时不画「场地长方体」这一套派生装饰：外扩 1 m 的两条粗黄虚线、
+       顶面、四条竖棱、"底线外扩 1 m"/"2.1 m"/"场地" 文字。
+       它们不是能拖的标线，只是拿标线算出来的分析视图，编辑时只会盖住真实球场线
+       （用户 2026-12-08 问「编辑时为什么还能看到黄色线」——那两条黄线就是这里的外扩底线）。 */
+    if (vol && !courtEdit){
       // 场地地面（近/远底线各外扩 1 m，边线不扩）
       roiPoly(vol.ground, w, h);
       roiCtx.fillStyle = 'rgba(255,90,90,.06)'; roiCtx.fill();
@@ -5196,24 +5268,11 @@ async function syncMarks(){
 setInterval(syncMarks, 3000);
 
 /* ---------- 打开视频 ---------- */
-$('openBtn').onclick = async () => {
-  $('openBtn').textContent = '请在弹窗中选择…';
-  $('openBtn').disabled = true;
-  try{
-    const r = await fetch('/api/open', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: '{}'});
-    const j = await r.json();
-    if (j.cancelled){
-      if (j.error) toast(j.error);
-      // 服务端还有机标作业在跑：把「暂停/终止」接管出来，
-      // 否则用户点不掉这个状态（按钮不显示 → 只能重启服务）。
-      if (j.det && j.det.running) adoptDet();
-      return;
-    }
-    applyOpen(j);
-  }catch(e){ toast('打开失败：' + e.message); }
-  finally{ $('openBtn').textContent = '打开视频'; $('openBtn').disabled = false; }
-};
+/* 「打开视频」按钮已经去掉：打开视频只走「文件 → 新建项目」（选主视频）或「打开项目」。 */
+function afterOpenCommon(j){
+  applyOpen(j);
+  setProject(j.project || null);
+}
 
 /* 用覆盖账本构造一个「非运行」的检测状态：即使当前没有机标作业，
    也用它给各机标轨道画进展虚线（刷新页面 / 扫完之后仍能看到）。
@@ -5249,6 +5308,9 @@ function applyOpen(j){
   try { slowAud.removeAttribute('src'); slowAud.load(); } catch(e){}
   smoothDisable();
   D.resumeTime = j.state.time || 0;
+  // 位置还没落到视频上之前，不许把 time=0 写回服务端/项目文件 ——
+  // 否则刷新一次页面就把项目里记的播放头擦成 0:00
+  D.posReady = !(D.resumeTime > 0.05);
   // 人标统一事件：优先用新字段 man_events；老状态没有时由回合/击球/邻场/可闻击球迁移而来
   const legacyEvents = manEventsFromLegacy(
     j.state.manual, j.state.hits, j.state.hits_audible, j.state.neg_hits);
@@ -5297,6 +5359,8 @@ function applyOpen(j){
     ' · ' + (j.video.width || '?') + '×' + (j.video.height || '?') + ' · ' + (j.video.vcodec || '');
   // 恢复「当前列表 / 当前视频」的记忆；从未播放过时缺省情况 1（整个视频）
   restoreCurState(j.state.time || 0);
+  // 项目里记的界面现场（开关 / 速度 / 音量 / 当前列表 / 当前条目）盖在上面 —— 项目优先
+  if (j.state && j.state.ui) applyUI(j.state.ui, j.state.time || 0);
   // 换视频：朋友算法结果先清空（否则列表会闪一下上一部片的结果），再按需重新取
   D.frallies = []; D.friendInfo = '';
   if (friendTimer){ clearTimeout(friendTimer); friendTimer = null; }
@@ -5333,6 +5397,7 @@ function applyOpen(j){
       const t0 = Math.min(j.state.time || 0, Math.max(0, j.video.duration - 0.1));
       D.autoSeekTo = t0;                    // 恢复上次的播放位置：不是用户改位置
       setVideoTime(t0);
+      D.posReady = true;                    // 播放头已经落到视频上，可以写回去了
       fitCanvas();
       applyLayout();
       tickTracks(true);
@@ -5395,6 +5460,7 @@ async function buildProxy(){
         const t0 = Math.min(D.resumeTime || 0, Math.max(0, D.duration - 0.1));
         D.autoSeekTo = t0;                    // 恢复上次播放位置：不是用户改位置
         setVideoTime(t0);
+        D.posReady = true;
         fitCanvas();
       }, {once: true});
       toast('已生成可播放副本');
@@ -5731,6 +5797,7 @@ function renderList(){
   if (!list.length){
     let msg;
     if (D.hiddenShort) msg = '全部 ' + D.hiddenShort + ' 个回合都短于 5 秒，已被「长回合」隐藏。';
+    else if (!D.path) msg = '还没有打开项目。<br>从「文件 → 新建项目」开始。';
     else if (D.listAlgo !== 'auto') msg = escapeHtml(D.friendInfo || '朋友算法正在计算…');
     else msg = '还没有机标结果。<br>点「机标」开始。';
     box.innerHTML = '<div id="listEmpty">' + msg + '</div>';
@@ -7059,8 +7126,10 @@ function drawThumbs(tr, ln, xa, xb){
 }
 
 /* ---------- 时间轴上的视频节：绘制 ---------- */
-/* 「视频」标题行右侧的两个小按钮（+ / 对齐）：画在画布上（原来是标题栏里的 HTML 按钮，
-   2026-12-08 挪进视频节）。命中矩形每次重绘写进 D.vbtn，见 vbtnAt。 */
+/* 「视频」标题行右侧的小按钮「+」（加轨）：画在画布上（原来是标题栏里的 HTML 按钮，
+   2026-12-08 挪进视频节）。命中矩形每次重绘写进 D.vbtn，见 vbtnAt。
+   §2026-12-08 晚：「对齐」从这里挪到每条轨道自己的左栏（按哪条就对齐哪条），
+   标题行只剩一个「+」。 */
 function tlMiniBtn(hits, x, y, label, tip, dis){
   ctx.font = '10.5px "Segoe UI",sans-serif';
   const w = Math.round(ctx.measureText(label).width + 12), h = 15;
@@ -7091,6 +7160,78 @@ function vnameAt(x, y){
   }
   return null;
 }
+/* ---------- 视频轨道左栏的图标（眼睛 / 对齐 / 删轨） ---------- */
+/* 以前左栏是「勾选框 + - + 喇叭」，勾选框容易被读成「选中这条轨道」，
+   而它真正的含义是「这个机位的画面要不要显示」→ 改成睁眼 / 闭眼。
+   「对齐」以前是标题行上一颗按钮（一按把全部轨道都对齐），现在挪到每条轨道左侧，
+   按哪条就只对齐哪条。 */
+const EYE_W = 15, EYE_H = 11, ALN_W = 14, ALN_H = 12, DEL_W = 13, MUTE_W = 18;
+function trkHot(i, kind){
+  return !!(D.trkHot && D.trkHot.i === i && D.trkHot.kind === kind);
+}
+/* 左栏控件的位置：画图和命中都用这一份，免得两边各算一套越走越偏。
+   主轨没有「对齐 / 减号」两颗图标，但**位置照样留空**——不然主轨的喇叭会往左跳，
+   几行轨道竖着看就对不齐了。 */
+function trkCtrlRects(i){
+  let x = TRKX;
+  const r = {chk: [x, EYE_W]};
+  x += EYE_W + 4;
+  if (i > 0) r.align = [x, ALN_W];
+  x += ALN_W + 4;
+  if (i > 0) r.del = [x, DEL_W];
+  x += DEL_W + 3;
+  r.mute = [x, MUTE_W];
+  return r;
+}
+function drawEyeIcon(x, yTop, on, hot){
+  const cy = yTop + EYE_H / 2, cx = x + EYE_W / 2;
+  const col = on ? (hot ? '#c3e3ff' : '#8fd0ff') : (hot ? '#98a2b0' : '#5b6878');
+  ctx.save();
+  ctx.strokeStyle = col; ctx.lineWidth = 1.3; ctx.lineJoin = 'round';
+  ctx.beginPath();                       // 杏仁形眼廓（上下两条二次曲线）
+  ctx.moveTo(x + .8, cy);
+  ctx.quadraticCurveTo(cx, cy - 8.5, x + EYE_W - .8, cy);
+  ctx.quadraticCurveTo(cx, cy + 8.5, x + .8, cy);
+  ctx.stroke();
+  if (on){
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+  } else {                               // 闭眼：一道斜杠，红一点表示「这条不显示」
+    ctx.strokeStyle = '#c26a6a'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 1.4, yTop + EYE_H - .8);
+    ctx.lineTo(x + EYE_W - 1.4, yTop + .8);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawAlignIcon(x, yTop, hot, busy){
+  const cy = yTop + ALN_H / 2, cx = x + ALN_W / 2;
+  const col = busy ? '#4b6a5b' : (hot ? '#b0f2d2' : '#7fd3a8');
+  ctx.save();
+  ctx.strokeStyle = col; ctx.fillStyle = col;
+  ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+  ctx.beginPath();                       // 中间那条基准竖线
+  ctx.moveTo(cx + .5, yTop + .5); ctx.lineTo(cx + .5, yTop + ALN_H - .5); ctx.stroke();
+  ctx.beginPath();                       // 两侧朝内的箭头：把这条推回基准
+  ctx.moveTo(x + .8, cy); ctx.lineTo(cx - 3.2, cy);
+  ctx.moveTo(x + ALN_W - .8, cy); ctx.lineTo(cx + 3.2, cy);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - 3.2, cy); ctx.lineTo(cx - 6.6, cy - 2.4); ctx.lineTo(cx - 6.6, cy + 2.4);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx + 3.2, cy); ctx.lineTo(cx + 6.6, cy - 2.4); ctx.lineTo(cx + 6.6, cy + 2.4);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawDelIcon(x, cy, hot){
+  ctx.save();
+  ctx.strokeStyle = hot ? '#ec9c9c' : '#c26a6a';
+  ctx.lineWidth = 1.9; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x + 3, cy); ctx.lineTo(x + 10, cy); ctx.stroke();
+  ctx.restore();
+}
 function drawVideoLanes(G){
   D.vbtn = [];
   D.vname = [];
@@ -7100,14 +7241,11 @@ function drawVideoLanes(G){
   const vy = G.vtitle.y + 8;
   ctx.fillStyle = '#8b97a6';
   ctx.fillText('视频', LABX, vy);
-  // 「视频」右边紧跟 + / 对齐（加轨、按声音对齐）
+  // 「视频」右边紧跟「+」（加轨）；「对齐」在每条轨道自己的左栏里
   let vx = LABX + ctx.measureText('视频').width + 9;
   const vy0 = vy - 7;
-  vx += tlMiniBtn(D.vbtn, vx, vy0, '+',
-        '加入一条视频轨道：在运行服务的这台电脑上选文件', false) + 4;
-  tlMiniBtn(D.vbtn, vx, vy0, '对齐',
-        '用每条轨道开头 10 秒的声音，在时间轴上前后 5 秒内找到它与第一轨对齐的位置',
-        !!D.alignBusy || D.tracks.length < 2);
+  tlMiniBtn(D.vbtn, vx, vy0, '+',
+        '加入一条视频轨道：在运行服务的这台电脑上选文件', false);
 
   for (const ln of G.tracks){
     const tr = D.tracks[ln.i];
@@ -7119,26 +7257,19 @@ function drawVideoLanes(G){
     // 左侧栏
     ctx.fillStyle = '#0c1015';
     ctx.fillRect(0, y, PADL, h);
-    // checkbox（比「视频」小标题缩进一格，看着是这一节的内容）
-    const bx = TRKX, by = y + h / 2 - 6;
-    ctx.strokeStyle = tr.on ? '#4a8fd6' : '#55606e';
-    ctx.lineWidth = 1.4;
-    ctx.strokeRect(bx + 0.5, by + 0.5, 11, 11);
-    if (tr.on){
-      ctx.strokeStyle = '#7fc4ff'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(bx + 2.5, by + 6); ctx.lineTo(bx + 5, by + 9);
-      ctx.lineTo(bx + 9, by + 2.5); ctx.stroke();
-    }
-    let cx = bx + 16;
-    // 「-」只给非主轨
-    if (ln.i > 0){
-      ctx.strokeStyle = '#c26a6a'; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(cx + 3, y + h / 2); ctx.lineTo(cx + 11, y + h / 2); ctx.stroke();
-      cx += 16;
+    // 左栏图标（比「视频」小标题缩进一格，看着是这一节的内容）
+    const cy = y + h / 2;
+    const R = trkCtrlRects(ln.i);
+    // 眼睛：睁眼=参与播放，闭眼=隐藏（原来是勾选框）
+    drawEyeIcon(R.chk[0], cy - EYE_H / 2, tr.on, trkHot(ln.i, 'chk'));
+    // 对齐 + 「-」只给非主轨
+    if (R.align){
+      drawAlignIcon(R.align[0], cy - ALN_H / 2, trkHot(ln.i, 'align'), D.alignBusy === ln.i);
+      drawDelIcon(R.del[0], cy, trkHot(ln.i, 'del'));
     }
     // 喇叭
     ctx.fillStyle = tr.muted ? '#5b6878' : '#9fd0ff';
-    const mx = cx + 6, my = y + h / 2;
+    const mx = R.mute[0] + 7, my = cy;
     ctx.beginPath();
     ctx.moveTo(mx - 5, my - 2.5); ctx.lineTo(mx - 2, my - 2.5);
     ctx.lineTo(mx + 1.5, my - 6); ctx.lineTo(mx + 1.5, my + 6);
@@ -7151,7 +7282,7 @@ function drawVideoLanes(G){
       ctx.strokeStyle = '#9fd0ff'; ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.arc(mx + 1, my, 4.5, -0.8, 0.8); ctx.stroke();
     }
-    cx += 18;
+    let cx = R.mute[0] + MUTE_W + 2;
     // 名字：栏宽放不下时用「…」截断，命中矩形记进 D.vname，hover 显示全名
     ctx.fillStyle = ln.i === 0 ? '#e6edf3' : '#cfd8e3';
     ctx.font = '11.5px "Segoe UI",sans-serif';
@@ -7277,16 +7408,15 @@ function trackHit(x, y){
 function trackCtrlHit(x, y){
   const hit = trackHit(x, y);
   if (!hit) return null;
-  const tr = D.tracks[hit.i];
-  const by = hit.ln.y + hit.ln.h / 2 - 6;
-  if (x >= TRKX - 3 && x <= TRKX + 15 && y >= by - 3 && y <= by + 15)
-    return {kind: 'chk', i: hit.i};
-  let cx = TRKX + 16;
-  if (hit.i > 0){
-    if (x >= cx - 2 && x <= cx + 16) return {kind: 'del', i: hit.i};
-    cx += 16;
+  const cy = hit.ln.y + hit.ln.h / 2;
+  const R = trkCtrlRects(hit.i);
+  // 竖向放宽到整行（图标只有 12 px 高，按图标本身点不中）
+  for (const kind of ['chk', 'align', 'del', 'mute']){
+    const r = R[kind];
+    if (!r) continue;
+    if (x >= r[0] - 2 && x <= r[0] + r[1] + 2 && y >= cy - 9 && y <= cy + 9)
+      return {kind, i: hit.i};
   }
-  if (x >= cx - 2 && x <= cx + 17) return {kind: 'mute', i: hit.i};
   return null;
 }
 /* 时间轴左栏的小喇叭。
@@ -7336,7 +7466,7 @@ async function trackPick(){
   applyLayout();
   tickTracks(true);
   saveTracksSoon(60);
-  toast('已加入 ' + tr.name + '（' + fmt(tr.dur) + '）。拖动它或用「对齐」放到正确位置', 5000);
+  toast('已加入 ' + tr.name + '（' + fmt(tr.dur) + '）。拖动它，或点它左边那颗对齐图标放到正确位置', 5000);
 }
 function trackRemove(i){
   if (i <= 0) return;
@@ -7356,40 +7486,36 @@ function trackRemove(i){
   saveTracksSoon(60);
   toast('已移除 ' + tr.name + '（文件没有删）', 3000);
 }
-async function alignTracks(){
-  if (D.alignBusy) return toast('正在对齐，请稍候…');
-  if (D.tracks.length < 2) return toast('只有一条轨道，不需要对齐', 3000);
-  D.alignBusy = true;
-  draw();                                  // 「对齐」按钮画在时间轴上：置灰要重画一次才看得到
+/* 按声音对齐「某一条」轨道：拿它开头 10 s 的声音，在第一视频 ±30 s 范围内找最像的位置。
+   2026-12-08 晚：从「一次对齐全部轨道」改成「按哪条对齐哪条」（图标在每条轨道左栏），
+   搜索范围也从 ±5 s 放宽到 ±30 s（同一场比赛里两个机位开录时间可能差得比较远）。 */
+const ALIGN_WIN = 30;                      // 前后各找多少秒
+async function alignOne(i){
+  const tr = D.tracks && D.tracks[i];
+  if (!tr || i <= 0) return;
+  if (D.alignBusy != null) return toast('正在对齐，请稍候…', 3000);
+  if (!tr.dur) return toast('这条轨道没有画面内容，无法对齐', 3000);
+  if (tr.aud === false) return toast('这条视频没有音轨，无法按声音对齐', 4000);
   const main = D.tracks[0];
-  const base = OFF0();
-  let done = 0, fail = 0;
+  D.alignBusy = i;
+  draw();                                  // 图标要置灰，重画一次才看得到
+  toast('正在对齐 ' + tr.name + '（前后各 ' + ALIGN_WIN + ' 秒）…', 4000);
   try{
-    for (let i = 1; i < D.tracks.length; i++){
-      const tr = D.tracks[i];
-      if (!tr.on || !tr.dur) continue;
-      const t = (+tr.offset || 0) - base;      // 第一视频本地时间
-      toast('正在对齐 ' + tr.name + ' …', 4000);
-      let j;
-      try{
-        j = await (await fetch(apiUrl('/api/align'), {method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({a: main.path, b: tr.path, t: t,
-                                win: 5, dur: Math.min(10, tr.dur)})})).json();
-      }catch(e){ fail++; toast('对齐失败：' + e.message, 4000); continue; }
-      if (!j.ok){ fail++; toast('对齐失败：' + (j.error || '未知原因'), 4000); continue; }
-      tr.offset = +((tr.offset || 0) + j.lag).toFixed(3);
-      done++;
-      toast('已对齐 ' + tr.name + '：' + (j.lag >= 0 ? '后移 ' : '前移 ') +
-            fmt(Math.abs(j.lag)) + '（可信度 ' + j.confidence + '）', 5000);
-      applyLayout();
-      await sleep(150);
-    }
-    if (done) saveTracksSoon(60);
-    if (!done && !fail) toast('没有已勾选、有内容的轨道需要对齐', 3000);
+    const t = (+tr.offset || 0) - OFF0();      // 第一视频本地时间
+    const j = await (await fetch(apiUrl('/api/align'), {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({a: main.path, b: tr.path, t: t,
+                            win: ALIGN_WIN, dur: Math.min(10, tr.dur)})})).json();
+    if (!j.ok) return toast('对齐失败：' + (j.error || '未知原因'), 4500);
+    tr.offset = +((tr.offset || 0) + j.lag).toFixed(3);
+    saveTracksSoon(60);
+    toast('已对齐 ' + tr.name + '：' + (j.lag >= 0 ? '后移 ' : '前移 ') +
+          fmt(Math.abs(j.lag)) + '（可信度 ' + j.confidence + '）', 5000);
+  }catch(e){
+    toast('对齐失败：' + e.message, 4500);
   }finally{
-    D.alignBusy = false;
-    clampView(); draw();
+    D.alignBusy = null;
+    clampView(); applyLayout(); draw();
   }
 }
 
@@ -7440,8 +7566,10 @@ let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
 /* 左侧留出勾选框（11px）+ 轨道名。PADL 要能放下最长的轨道名「地面活动（帧差）」（11px 字体 ≈ 88px）
    → 20（name 起点）+ 88 + 留白 = 112。
    §2026-12-08：视频轨道的勾选框缩进到 TRKX（看着像「视频」小标题下面的内容），
-   名字列跟着右移 12 px，PADL 一起补 12 px，别把轨道名挤窄。 */
-const PADL = 168, PADR = 10, LABX = 20, TRKX = LABX + 12, CHK = 11;
+   名字列跟着右移 12 px，PADL 一起补 12 px，别把轨道名挤窄。
+   §2026-12-08 晚：视频轨道左栏多了一颗「对齐」图标（眼睛 15 + 对齐 14 + 减号 13 + 喇叭 18，
+   再加间隔共 73 px），PADL 从 168 补到 192，视频轨道名的可用宽度保持原样。 */
+const PADL = 192, PADR = 10, LABX = 20, TRKX = LABX + 12, CHK = 11;
 /* t 是「第一视频本地时间」；D.view0 是「时间轴时间」。两者差一个 OFF0（主轨偏移）。
    这样既能画标注（老代码全用第一视频时间），又能让主轨自己左右挪。 */
 const xOf = t => PADL + (t + OFF0() - D.view0) / D.span * (W - PADL - PADR);
@@ -8247,11 +8375,11 @@ cv.addEventListener('pointerdown', e => {
     }
     return;
   }
-  // 「视频」标题行上的 + / 对齐（画在画布上，命中见 vbtnAt）
+  // 「视频」标题行上的「+」（加轨；画在画布上，命中见 vbtnAt）
   const vb = vbtnAt(x, y);
   if (vb && e.button === 0){
     e.preventDefault();
-    if (!vb.dis){ if (vb.label === '+') trackPick(); else alignTracks(); }
+    if (!vb.dis) trackPick();
     return;
   }
   const th = trackHit(x, y);
@@ -8263,6 +8391,7 @@ cv.addEventListener('pointerdown', e => {
         if (tr){
           if (c.kind === 'chk'){ tr.on = !tr.on; }
           else if (c.kind === 'mute'){ toggleTrackMute(c.i); }
+          else if (c.kind === 'align'){ alignOne(c.i); e.preventDefault(); return; }
           else if (c.kind === 'del'){ trackRemove(c.i); e.preventDefault(); return; }
           D.layoutLock = null;             // 可见性变了，重新按当前时刻排版
           saveTracksSoon(60);
@@ -8323,12 +8452,19 @@ cv.addEventListener('pointermove', e => {
   const vb2 = vbtnAt(x, y);
   D.vhover = (vb2 && !vb2.dis) ? vb2.label : null;
   const tc = trackCtrlHit(x, y);
+  D.trkHot = tc ? {kind: tc.kind, i: tc.i} : null;
   cv.style.cursor = (vb2 && !vb2.dis) ? 'pointer' : tc ? 'pointer'
     : (trackHit(x, y) && x >= PADL) ? 'ew-resize'
     : (x < PADL && laneToggleAt(y)) ? 'pointer' : '';
-  // tooltip 优先级：小按钮说明 > 被截断的视频轨道名（完整文件名）
+  // tooltip 优先级：左栏图标说明 > 小按钮说明 > 被截断的视频轨道名（完整文件名）
+  const TIPS = {
+    chk: '显示 / 隐藏这条机位的画面（隐藏后不参与播放与导出）',
+    align: '按声音把这条轨道对齐到第一轨：用它开头 10 秒，在前后的 ' + ALIGN_WIN + ' 秒内找最像的位置',
+    del: '移除这条轨道（视频文件不删，轨道上的场地标定会一起删）',
+    mute: '这条轨道的静音开关'
+  };
   const nm = vnameAt(x, y);
-  cv.title = vb2 ? vb2.tip : (nm && nm.cut ? nm.name : '');
+  cv.title = tc ? (TIPS[tc.kind] || '') : vb2 ? vb2.tip : (nm && nm.cut ? nm.name : '');
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
@@ -8355,6 +8491,7 @@ cv.addEventListener('pointerup', e => {
       const tr = D.tracks[c.i];
       if (c.kind === 'chk'){ tr.on = !tr.on; }
       else if (c.kind === 'mute'){ toggleTrackMute(c.i); }
+      else if (c.kind === 'align'){ alignOne(c.i); return; }
       else if (c.kind === 'del'){ trackRemove(c.i); return; }
       D.layoutLock = null;
       saveTracksSoon(60);
@@ -8410,7 +8547,7 @@ cv.addEventListener('contextmenu', e => {
   }
   openManMenu(tOf(x), x, e.clientX, e.clientY);
 });
-cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; cv.title = ''; D.vhover = null; draw(); });
+cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; cv.title = ''; D.vhover = null; D.trkHot = null; draw(); });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   if (!D.path) return;
@@ -8592,9 +8729,12 @@ function saveSoon(force){
   saveCurState();                 // 当前列表 / 当前视频下标随播放进度一起记住
   // auto / detectedUntil 由服务端维护（检测作业与清空接口），前端只记播放位置，
   // 避免多个标签页互相覆盖检测结果
+  const body = {viewStart: D.view0, viewSpan: D.span, path: D.path, ui: collectUI()};
+  const t = video.currentTime || 0;
+  // 播放头还没恢复到位（D.posReady=false）时不要发 time，不然会把项目里的进度擦成 0
+  if (D.posReady || t > 0.05) body.time = t;
   fetch('/api/state', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({time: video.currentTime || 0, viewStart: D.view0, viewSpan: D.span,
-                          path: D.path})})
+    body: JSON.stringify(body)})
     .catch(() => {});
 }
 setInterval(() => saveSoon(), 3000);
@@ -8604,9 +8744,11 @@ window.addEventListener('beforeunload', () => {
   if (!D.path) return;
   saveCurState();
   try{
-    navigator.sendBeacon('/api/state', new Blob([JSON.stringify({
-      time: video.currentTime || 0, viewStart: D.view0, viewSpan: D.span, path: D.path
-    })], {type: 'application/json'}));
+    const b = {viewStart: D.view0, viewSpan: D.span, path: D.path, ui: collectUI()};
+    const t = video.currentTime || 0;
+    if (D.posReady || t > 0.05) b.time = t;
+    navigator.sendBeacon('/api/state', new Blob([JSON.stringify(b)],
+      {type: 'application/json'}));
   }catch(e){}
 });
 
@@ -8632,24 +8774,393 @@ function applyTlFold(on, persist){
 $('tlFold').onclick = () => applyTlFold(!D.tlFold, true);
 try{ if (localStorage.getItem('tl.fold') === '1') applyTlFold(true, false); }catch(_){}
 
+/* ================= 菜单条（文件 / 人标 / 机标 / debug） ================= */
+/* 右栏的人标、机标、debug 三节整块搬进菜单条后，这些控件还是原来那几个 id，
+   所以这里只管「展开 / 收起」和「点命令后收起」，不碰各自的业务逻辑。 */
+const MB = {cur: ''};
+function mbClose(){
+  if (!MB.cur) return;
+  const el = $('mb' + MB.cur);
+  if (el) el.classList.remove('open');
+  MB.cur = '';
+}
+function mbToggle(name){
+  const want = MB.cur !== name;
+  mbClose();
+  if (!want) return;
+  const el = $('mb' + name);
+  if (el){ el.classList.add('open'); MB.cur = name; }
+}
+document.querySelectorAll('#menubar .mbt').forEach(btn => {
+  btn.addEventListener('click', ev => {
+    ev.stopPropagation();
+    mbToggle(btn.parentElement.id.replace(/^mb/, ''));
+  });
+});
+/* 点到菜单条外面就收起（捕获阶段：比按钮自己的 click 先跑，但只关外层） */
+document.addEventListener('pointerdown', ev => {
+  if (!ev.target.closest('#menubar')) mbClose();
+}, true);
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && MB.cur){ mbClose(); }
+});
+/* 点这些命令按钮就收起菜单（菜单挡在画面上，不收起看不见效果） */
+['detectBtn', 'clearAutoBtn', 'pauseBtn', 'stopBtn', 'clearManBtn'].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener('click', () => mbClose());
+});
+
+/* 菜单条右侧的状态：人标多少、机标进度、当前列表第几条 —— 不展开菜单也看得见 */
+function renderBarStatus(){
+  const el = $('barStatus');
+  if (!el) return;
+  if (!D.path){ el.textContent = ''; return; }
+  const parts = [];
+  parts.push('人标 <b>' + D.manual.length + '</b> 回合 · <b>' + (D.mhits || []).length + '</b> 拍');
+  if (D.det && D.det.running){
+    parts.push('<span class="run">机标 ' + Math.round((D.covered || 0) * 100) + '%'
+      + (D.det.paused ? '（暂停）' : '') + '</span>');
+  } else {
+    parts.push('机标覆盖 <b>' + Math.round((D.covered || 0) * 100) + '%</b> · '
+      + D.auto.length + ' 回合');
+  }
+  if (D.curKind === 'list' && D.curList && D.curList.length){
+    parts.push('当前 ' + (D.curI + 1) + '/' + D.curList.length);
+  } else {
+    parts.push('当前：整片');
+  }
+  el.innerHTML = parts.join('　');
+}
+setInterval(renderBarStatus, 800);
+
+/* ================= 项目（标题栏项目名 + 文件菜单里的五条命令） ================= */
+/* 服务端是唯一的真相：项目文件里装着轨道表、界面开关、播放头、人标、机标；
+   前端这边只留一份「当前项目」的摘要用来显示标题和菜单状态。 */
+let PROJ = {open: false, name: '', path: '', main: '', dirty: false};
+
+function setProject(p){
+  PROJ = p ? {
+    open: !!p.open, name: p.name || '', path: p.path || '', main: p.main || '',
+    dirty: !!p.dirty
+  } : {open: false, name: '', path: '', main: '', dirty: false};
+  const el = $('projName');
+  const nm = PROJ.name || (PROJ.open ? '未命名项目' : '未打开项目');
+  el.textContent = nm;
+  el.classList.toggle('none', !PROJ.open);
+  // 没保存过（还没有文件）在名字后面点一个黄点，保存后消失
+  if (PROJ.open && !PROJ.path){
+    const dot = document.createElement('span');
+    dot.className = 'dot'; dot.textContent = '●';
+    el.appendChild(dot);
+  }
+  document.title = (PROJ.open ? nm + ' · ' : '') + '羽毛球视频回合自动检测';
+  let hint;
+  if (!PROJ.open) hint = '还没有打开项目';
+  else if (!PROJ.path) hint = '还没保存过 —— 按 Ctrl+S 存成 .tnproj.json';
+  else hint = PROJ.path;
+  $('projFileHint').textContent = hint;
+  $('projFileHint').title = PROJ.path || '';
+  for (const id of ['projSaveBtn', 'projSaveAsBtn', 'projRenameBtn', 'projCloseBtn']){
+    const b = $(id); if (b) b.disabled = !PROJ.open;
+  }
+  // 没有项目也没有视频：时间轴（一堆空轨道）收起来，只留「从文件 → 新建项目开始」
+  const tb = $('tlbox');
+  if (tb){
+    const wasHidden = tb.style.display === 'none';
+    tb.style.display = (PROJ.open || D.path) ? '' : 'none';
+    // 刚把时间轴放出来：画布尺寸和画面区都得重新量（收起时它们按「没有时间轴」算的）
+    if (wasHidden && tb.style.display !== 'none'){ fitCanvas(); applyLayout(); }
+  }
+  try{
+    if (PROJ.open && PROJ.path) localStorage.setItem('tl.lastProject', PROJ.path);
+    if (PROJ.open && PROJ.path) sessionStorage.setItem('tn_tab_proj', PROJ.path);
+  }catch(e){}
+}
+
+async function projPost(url, body){
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body || {})});
+  return await r.json();
+}
+
+async function projectNew(){
+  mbClose();
+  toast('请在电脑上选择主视频…', 4000);
+  let j;
+  try{ j = await projPost('/api/project/new'); }
+  catch(e){ return toast('新建失败：' + e.message, 5000); }
+  if (j.cancelled){ if (j.error) toast(j.error, 6000); return; }
+  afterOpenCommon(j);
+  toast(j.had_data
+    ? '已新建项目「' + (j.project.name || '') + '」：这条视频原来的人标 / 机标已沿用'
+    : '已新建项目「' + (j.project.name || '') + '」，按 Ctrl+S 保存成项目文件', 5000);
+}
+
+async function projectOpen(){
+  mbClose();
+  toast('请选择项目文件…', 4000);
+  let j;
+  try{ j = await projPost('/api/project/open'); }
+  catch(e){ return toast('打开项目失败：' + e.message, 5000); }
+  if (j.cancelled){ if (j.error) toast(j.error, 6000); return; }
+  afterOpenCommon(j);
+  toast('已打开项目「' + (j.project.name || '') + '」', 4000);
+}
+
+async function projectSave(as){
+  mbClose();
+  if (!PROJ.open) return toast('还没有打开项目');
+  let j;
+  try{ j = await projPost('/api/project/save', as ? {as: 1} : {}); }
+  catch(e){ return toast('保存失败：' + e.message, 5000); }
+  if (!j.ok){
+    if (!j.cancelled && j.error) toast(j.error, 6000);
+    return;
+  }
+  setProject({open: true, name: j.name, path: j.path, main: PROJ.main});
+  toast('已保存项目：' + j.path, 4000);
+}
+
+async function projectRename(){
+  mbClose();
+  if (!PROJ.open) return;
+  const v = prompt('项目名', PROJ.name || '');
+  if (v == null) return;
+  const name = v.trim();
+  if (!name) return;
+  try{ await projPost('/api/project/rename', {name}); }catch(e){}
+  setProject({open: true, name, path: PROJ.path, main: PROJ.main});
+  toast('项目名改为「' + name + '」', 2500);
+}
+
+async function projectClose(){
+  mbClose();
+  if (!PROJ.open) return;
+  if (!confirm('关闭项目？\n\n所有内容都是随标随存的：有文件名的项目已经写回原文件。')) return;
+  try{ await projPost('/api/project/close'); }catch(e){}
+  // 关完直接重载：画面上还挂着几百处跟这个项目绑定的状态，重载最干净
+  location.reload();
+}
+
+$('projNewBtn').onclick = projectNew;
+$('projOpenBtn').onclick = projectOpen;
+$('projSaveBtn').onclick = () => projectSave(false);
+$('projSaveAsBtn').onclick = () => projectSave(true);
+$('projRenameBtn').onclick = projectRename;
+$('projCloseBtn').onclick = projectClose;
+
+/* Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S */
+document.addEventListener('keydown', ev => {
+  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+  const t = ev.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  const k = (ev.key || '').toLowerCase();
+  if (k === 's'){ ev.preventDefault(); projectSave(!!ev.shiftKey); }
+  else if (k === 'o'){ ev.preventDefault(); projectOpen(); }
+  else if (k === 'n'){ ev.preventDefault(); projectNew(); }
+});
+
+/* ================= 界面现场：收集 / 还原 ================= */
+/* 项目文件里的 ui 段就是这一坨：所有 checkbox / 下拉框 / 速度 / 音量
+   / 当前列表 / 当前条目。以后加控件就往这里补一行，别散在别处。 */
+function collectUI(){
+  return {
+    v: 1,
+    rate: D.rate,
+    fpsMode: !!D.fpsMode,
+    volume: +(+video.volume || 0).toFixed(3),
+    muted: !!D.userMuted,
+    preservePitch: !!D.preservePitch,
+    slowVariant: D.slowVariant,
+    roi: !!$('roiChk').checked,
+    playRally: !!D.skipIdle,
+    playLong: !!D.skipShort,
+    playManual: !!D.useManual,
+    manMode: !!D.showMan,
+    courtShow: !!($('courtShowChk') && $('courtShowChk').checked),
+    magOn: !!MAG.on,
+    magZoom: MAG.zoom,
+    snap: !!(SNAP_CFG && SNAP_CFG.on),
+    dbg: {diff: !!DBG.diff, pose: DBG.pose.map(Boolean), fix: DBG.fix.map(Boolean)},
+    tlFold: !!D.tlFold,
+    listAlgo: D.listAlgo,
+    selected: Array.from(D.selected),
+    cur: {
+      kind: D.curKind || 'whole',
+      i: D.curI || 0,
+      key: D.playingKey || '',
+      list: (D.curList || []).map(g => [+(+g.start).toFixed(2), +(+g.end).toFixed(2),
+                                        g._whole ? 1 : 0])
+    }
+  };
+}
+
+function applyUI(ui, t){
+  if (!ui || typeof ui !== 'object') return;
+  /* --- 播放条 --- */
+  if (RATES.includes(+ui.rate)) setRate(+ui.rate);
+  if (ui.fpsMode != null && !!ui.fpsMode !== !!D.fpsMode && typeof setFpsMode === 'function'){
+    setFpsMode(!!ui.fpsMode);
+  }
+  if (ui.volume != null) video.volume = Math.max(0, Math.min(1, +ui.volume || 0));
+  if (ui.muted != null){
+    D.userMuted = !!ui.muted;
+    video.muted = D.userMuted || video.volume === 0;
+  }
+  if (ui.preservePitch != null){
+    D.preservePitch = !!ui.preservePitch;
+    $('pitchChk').checked = D.preservePitch;
+  }
+  if (ui.slowVariant && ['crisp', 'mixed', 'smooth', 'long'].includes(ui.slowVariant)){
+    D.slowVariant = ui.slowVariant;
+    $('slowVariant').value = ui.slowVariant;
+  }
+  $('vol').value = video.muted ? 0 : video.volume;
+  syncVolIcon();
+  if (ui.roi != null){ $('roiChk').checked = !!ui.roi; roiLayout(); }
+  if (ui.playRally != null){ D.skipIdle = !!ui.playRally; $('playRally').checked = D.skipIdle; }
+  if (ui.playLong != null){ D.skipShort = !!ui.playLong; $('playLong').checked = D.skipShort; }
+  if (ui.playManual != null){ D.useManual = !!ui.playManual; $('playManual').checked = D.useManual; }
+  /* --- 人标 / debug --- */
+  if (ui.manMode != null) setManMode(!!ui.manMode);
+  if (ui.courtShow != null && $('courtShowChk')){
+    $('courtShowChk').checked = !!ui.courtShow;
+    try{ localStorage.setItem('tl.courtShow', ui.courtShow ? '1' : '0'); }catch(e){}
+    roiLayout();
+  }
+  if (ui.magOn != null && $('magChk')){
+    MAG.on = !!ui.magOn;
+    $('magChk').checked = MAG.on;
+    if (!MAG.on) magHide();
+  }
+  if (+ui.magZoom > 0 && $('magSel')){
+    MAG.zoom = +ui.magZoom;
+    $('magSel').value = String(MAG.zoom);
+  }
+  try{ localStorage.setItem('tl.mag', JSON.stringify({on: MAG.on, zoom: MAG.zoom})); }catch(e){}
+  if (ui.snap != null && SNAP_CFG){
+    SNAP_CFG.on = !!ui.snap;
+    if ($('courtSnapChk')) $('courtSnapChk').checked = SNAP_CFG.on;
+    try{ localStorage.setItem('court.snap', SNAP_CFG.on ? '1' : '0'); }catch(e){}
+  }
+  if (ui.dbg && typeof ui.dbg === 'object'){
+    DBG.diff = !!ui.dbg.diff;
+    if (Array.isArray(ui.dbg.pose)) DBG.pose = POSE_META.map((_, i) => !!ui.dbg.pose[i]);
+    if (Array.isArray(ui.dbg.fix)) DBG.fix = FIX_MODES.map((_, i) => !!ui.dbg.fix[i]);
+    saveDbg();
+    if (dbgAny()) applyPeopleAlgo();
+  }
+  if (ui.tlFold != null) applyTlFold(!!ui.tlFold, true);
+  /* --- 回合列表 --- */
+  if (ui.listAlgo && ['auto', 'friend-classic', 'friend-two'].includes(ui.listAlgo)){
+    D.listAlgo = ui.listAlgo;
+    D.friendMode = D.listAlgo === 'friend-two' ? 'two' : 'classic';
+    $('listAlgoSel').value = D.listAlgo;
+    if (D.listAlgo !== 'auto') loadFriendRallies(false);
+  }
+  if (Array.isArray(ui.selected)) D.selected = new Set(ui.selected.map(String));
+  /* 当前列表 / 当前条目：项目里记了就用项目的，没记就保持 restoreCurState 的结果 */
+  const cu = ui.cur;
+  if (cu && Array.isArray(cu.list) && cu.list.length){
+    const keys = new Set(listSorted().map(rallyKey));
+    const list = cu.list.map(g => ({
+      start: +g[0], end: +g[1], duration: +((+g[1]) - (+g[0])).toFixed(2),
+      _whole: +g[2] === 1 ? 1 : 0
+    })).filter(g => isFinite(g.start) && isFinite(g.end) && g.end > g.start &&
+                    (g._whole || keys.has(rallyKey(g))));
+    if (list.length){
+      D.curKind = list.length === 1 && isWholeItem(list[0]) ? 'whole'
+        : (cu.kind === 'time' ? 'time' : 'list');
+      D.curList = list;
+      D.curI = Math.max(0, Math.min(list.length - 1, Number(cu.i) || 0));
+      // 当前条目：优先按 key 找（列表顺序可能变过），找不到就用下标
+      if (cu.key){
+        const k = list.findIndex(g => rallyKey(g) === cu.key);
+        if (k >= 0) D.curI = k;
+        const g = list[D.curI];
+        D.playingKey = (g && !isWholeItem(g)) ? rallyKey(g) : null;
+      }
+    }
+  }
+}
+
+/* 改一个开关就立刻把 ui 存回服务端（顺带写项目文件），不用等下一次 3 s 轮询。
+   ★ 这里必须用 var：setRate() 在页面初始化时就会调用它，那时脚本还没跑到这一行，
+     用 let 会撞「Cannot access 'uiSaveT' before initialization」。 */
+var uiSaveT = 0;
+function saveUISoon(delay){
+  clearTimeout(uiSaveT);
+  uiSaveT = setTimeout(() => {
+    if (!D.path) return;
+    fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: D.path, ui: collectUI()})}).catch(() => {});
+  }, delay == null ? 400 : delay);
+}
+/* 常见开关：勾一下 / 换一项就存一次 */
+['roiChk', 'pitchChk', 'slowVariant', 'playRally', 'playLong', 'playManual',
+ 'manMode', 'courtShowChk', 'magChk', 'magSel', 'listAlgoSel', 'courtSnapChk']
+  .forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => saveUISoon());
+  });
+
 /* ---------- 启动 ---------- */
 window.addEventListener('resize', fitCanvas);
 new ResizeObserver(fitCanvas).observe(cv);
 fitCanvas();
 (async () => {
   try{
-    // 每个标签页记住自己打开的视频（sessionStorage 按标签页隔离），
-    // 这样两个网页各自刷新都不会被另一个网页「最后打开的视频」顶掉。
-    let tabPath = '';
-    try{ tabPath = sessionStorage.getItem('tn_tab_path') || ''; }catch(e){}
-    const s = await (await fetch('/api/state')).json();
-    const want = tabPath || (s.open && s.path ? s.path : (s.last || ''));
-    if (want){
-      const info = await (await fetch('/api/open', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({path: want})})).json();
-      if (!info.cancelled) applyOpen(info); else if (info.error) toast(info.error);
+    // 每个标签页记住自己打开的项目（sessionStorage 按标签页隔离），
+    // 这样两个网页各自刷新都不会被另一个网页「最后打开的项目」顶掉。
+    let tabPath = '', tabProj = '';
+    try{
+      tabPath = sessionStorage.getItem('tn_tab_path') || '';
+      tabProj = sessionStorage.getItem('tn_tab_proj') || '';
+    }catch(e){}
+    const p = await (await fetch('/api/project')).json();
+    // 老后端（还没重启的进程）没有 /api/project：退回老办法，先把上次的视频打开，
+    // 免得刷新一下变成「未打开项目」又点不了「打开视频」（那个按钮已经去掉了）
+    if (!p || !('open' in p)){
+      const s = await (await fetch('/api/state')).json();
+      const want0 = tabPath || (s.open && s.path ? s.path : (s.last || ''));
+      if (want0){
+        const info = await (await fetch('/api/open', {method:'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({path: want0})})).json();
+        if (!info.cancelled){ applyOpen(info); setProject(null); }
+      } else setProject(null);
+      return;
     }
-  }catch(e){}
+    if (p && p.open && p.main){
+      // 服务端已经有项目在开着（刷新页面 / 另一个标签页开的）：把现场装回来。
+      // 有项目文件就以文件为准（它才是唯一真相）；还没保存过的项目退回按主视频取状态。
+      let info = {cancelled: true};
+      if (p.path){
+        info = await (await fetch('/api/project/open', {method:'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({path: p.path})})).json();
+      }
+      if (info.cancelled){
+        info = await (await fetch('/api/open', {method:'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({path: p.main})})).json();
+      }
+      if (!info.cancelled){ afterOpenCommon(info); setProject(info.project || p); }
+      else if (info.error) toast(info.error, 6000);
+      return;
+    }
+    // 服务端没有项目：试一下本浏览器上次用的项目文件
+    let want = tabProj;
+    if (!want){ try{ want = localStorage.getItem('tl.lastProject') || ''; }catch(e){} }
+    if (want){
+      const info = await (await fetch('/api/project/open', {method:'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: want})})).json();
+      if (!info.cancelled){ afterOpenCommon(info); return; }
+      if (info.error) toast('上次的项目打不开：' + info.error, 6000);
+    }
+    setProject(null);
+  }catch(e){ setProject(null); }
 })();
 </script>
 </body>
