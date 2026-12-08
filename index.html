@@ -3602,7 +3602,7 @@ function snapProbe(g){
   const b = pick.b;
   // 白 → 线宽的中心（见 whiteCenter）；黄 → 块内离十字线最近的像素
   let ax = b.ax, ay = b.ay;
-  if (pick.k === 1){ const c = whiteCenter(b, w, h, lab); ax = c[0]; ay = c[1]; }
+  if (pick.k === 1){ const c = whiteCenter(b, w, h, lab, cx, cy); ax = c[0]; ay = c[1]; }
   // 吸附点飞太远就不吸（比如一条粗白线，中心离十字线半屏）：黄点会跑出放大镜，看着像失控
   if (Math.hypot(ax - cx, ay - cy) > lim) return null;
   return {x: g.sx + ax, y: g.sy + ay, kind: pick.k === 1 ? 'white' : 'yellow', d: b.d, n: b.n};
@@ -3610,7 +3610,7 @@ function snapProbe(g){
 /* 白色块的「中心点」：以块内离十字线最近的像素为锚，用块的主方向当线的走向，
    取锚点在「垂直于线」方向上的中点 —— 落在白线线宽的正中，而不是边缘。
    （整块质心在断线/反光的碎片上会掉进空隙里，实测偏 4 px，不能用。） */
-function whiteCenter(b, w, h, lab){
+function whiteCenter(b, w, h, lab, cx, cy){
   const ax = b.ax, ay = b.ay, pts = b.pts;
   let sx = 0, sy = 0, n = 0;
   const near = [];
@@ -3636,7 +3636,16 @@ function whiteCenter(b, w, h, lab){
   for (let t = 0.5; t <= 6; t += 0.5){ if (!inBlk(ax + nx * t, ay + ny * t)) break; tp = t; }
   for (let t = 0.5; t <= 6; t += 0.5){ if (!inBlk(ax - nx * t, ay - ny * t)) break; tn = t; }
   const off = (tp - tn) / 2;
-  return [ax + nx * off, ay + ny * off];
+  const px0 = ax + nx * off, py0 = ay + ny * off;   // 中心线上的一点
+  // 再沿线的走向把十字线「垂直投影」下来：锚点是最近的像素，可能在线断口旁边，
+  // 不投影的话点会沿线的方向横移几像素，拖着走时看着像在线上打滑。
+  const dx2 = ny, dy2 = -nx;                        // 线的走向（与 n 垂直）
+  let t = (cx - px0) * dx2 + (cy - py0) * dy2;
+  let fp = 0, fn = 0;
+  for (let k = 0.5; k <= 8; k += 0.5){ if (!inBlk(px0 + dx2 * k, py0 + dy2 * k)) break; fp = k; }
+  for (let k = 0.5; k <= 8; k += 0.5){ if (!inBlk(px0 - dx2 * k, py0 - dy2 * k)) break; fn = k; }
+  t = Math.max(-fn, Math.min(fp, t));               // 投影点必须还落在白块上
+  return [px0 + dx2 * t, py0 + dy2 * t];
 }
 /* 拖动端点时调用：返回 {p: 归一化坐标, kind: 'white'|'yellow'}；没吸到返回 null。 */
 function snapEndpoint(g){
