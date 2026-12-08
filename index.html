@@ -864,7 +864,7 @@ function flashRacket(el, list, t, win, key){
   el.classList.add('show');
 }
 function updateLive(){
-  const t = video.currentTime || 0;
+  const t = phNow();                     // 回合 / 击球都是时间轴时间
   const autoOn = !!(D.det && D.det.running && D.det.in_rally) || !!(D.path && rallyAt(t));
   const manOn = !!(D.path && manualAt(t));
   // 两个标签常驻，只有打开视频后才出现
@@ -2962,6 +2962,7 @@ async function loadGround(){
    5) 重叠的合并。
    这样每个机标回合起点都有发球标记，且不会被邻场击球声无限延长。 */
 function gateAutoRounds(){
+  if (D.tlHold) return;              // 拖主轨重载信号期间：回合是标注，不许被重算挪走
   const raw = D.autoRaw || [];
   if (!raw.length){
     // 还没拿到服务端权威列表时不要清空当前列表（检测刚开始时 ground 可能先到）
@@ -4092,7 +4093,8 @@ function courtInfoText(){
   const el = $('courtInfo');
   if (!el) return;                       // 标定浮条可能还没建好
   if (courtSel < 0 || !courtData.lines[courtSel]){
-    el.textContent = '';
+    // 没选中线时也不留空白：吸附被关掉要说出来（否则拖端点没反应，看不出是开关还是算法）
+    el.textContent = (courtEdit && SNAP_CFG && !SNAP_CFG.on) ? '吸附：关（勾上浮条 ☑ 吸附）' : '';
     return;
   }
   const l = courtData.lines[courtSel];
@@ -4104,7 +4106,9 @@ function courtInfoText(){
   } else {
     s += '（整条线）';
   }
-  if (courtSnapInfo) s += '  ·  吸附：' + courtSnapInfo;
+  // 吸附关着的时候必须显眼：拖端点「一点反应都没有」时，先让人知道是开关，不是坏了
+  if (SNAP_CFG && !SNAP_CFG.on) s += '  ·  吸附：关（勾上浮条 ☑ 吸附）';
+  else if (courtSnapInfo) s += '  ·  吸附：' + courtSnapInfo;
   el.textContent = s;
 }
 function postCourtState(data){
@@ -4291,8 +4295,13 @@ roiCv.addEventListener('pointerdown', e => {
   const [x, y] = courtPointFromEvent(e);
   const ep = nearestEndpoint(px, py, r);
   const ln = nearestLine(px, py, r);
-  if (ep && (!ln || ep.d <= ln.d + 2)){
-    // 点在端点上（比线身更近）→ 拖这个端点
+  if (ep){
+    /* ★ 端点优先（16 px 命中半径内一律拖端点），不再和线身比远近。
+       以前是「ep.d <= ln.d + 2」，而线身判据用的是**画出来的那段**（courtDrawSeg，
+       内建线被场地角点拉长到两个角），端点正好压在这段线上 ⇒ ln.d≈0，
+       于是只有「垂直方向偏 2 px 以内」才算点到端点；鼠标沿线方向偏 3 px 就变成
+       「拖整条线」，而拖整条线根本不走吸附 —— 用户报的「完全不吸附」就是这个。
+       端点是一颗 6~9 px 的小圆点，能命中它就该拖它；要整条线平移，往线中间抓。 */
     courtSel = ep.i; courtSelEnd = ep.e;
     courtDrag = {i: ep.i, e: ep.e};
   } else if (ln){
@@ -6459,7 +6468,11 @@ function refreshTLData(){
   D.vscore = []; D.vevents = [];
   D.hits = []; D.motion = [];
   D.specImg = null;
-  Promise.all([loadGround(), loadVhit(), loadSignalTrack(), loadSpec()]).catch(() => {});
+  /* 重载期间别让 gateAutoRounds 用新的发球画/死球画重算回合：
+     回合是「标注」，拖主轨时应该待在时间轴上不动（D.auto 保持服务端给的值）。 */
+  D.tlHold = true;
+  Promise.all([loadGround(), loadVhit(), loadSignalTrack(), loadSpec()])
+    .catch(() => {}).then(() => { D.tlHold = false; });
 }
 
 /* ★ 项目时间播放头（D.ph）：
@@ -8571,8 +8584,13 @@ cv.addEventListener('pointerup', e => {
     dragging = false;
     try { cv.releasePointerCapture(e.pointerId); } catch(_) {}
     if (d.moved >= 3){
-      // 轨道被挪动：从信号缓存升到时间轴的那批数据要按新 offset 重取
-      if (d.i === 0) refreshTLData();
+      // 轨道被挪动：从信号缓存升到时间轴的那批数据要按新 offset 重取；
+      // 主轨挪动后时间轴↔本地时间的映射变了，主视频要按播放头重新定位。
+      if (d.i === 0){
+        refreshTLData();
+        if (D.ph != null) seekProject(D.ph);
+      }
+      tickTracks(true);
       clampView(); applyLayout(); saveTracksSoon(80); draw();
       return;
     }
@@ -8812,6 +8830,41 @@ setRate(D.rate);
 renderList();
 
 /* ---------- 位置记忆 ---------- */
+/* TEMP-DIAG: 临时诊断（?diag=1 时显示 D 的关键量），验证完删除 */
+if (location.search.indexOf('diag') >= 0){
+  const d = document.createElement('div');
+  d.id = '__diag';
+  d.style.cssText = 'position:fixed;left:0;bottom:0;z-index:99999;background:#000;color:#0f0;' +
+                    'font:11px monospace;padding:3px 6px;white-space:pre;opacity:.9';
+  document.body.appendChild(d);
+  setInterval(() => {
+    const r = tlRange();
+    d.textContent = 'span=' + D.span.toFixed(1) + ' view0=' + D.view0.toFixed(1) +
+      ' OFF0=' + OFF0().toFixed(2) + ' dur=' + (D.duration || 0).toFixed(2) +
+      ' tlRange=[' + r[0].toFixed(1) + ',' + r[1].toFixed(1) + ']' +
+      ' spanFull=' + D.spanFull + ' tracks=' + (D.tracks || []).length +
+      ' manual=' + (D.manual || []).length + ' auto=' + (D.auto || []).length +
+      ' ph=' + phNow().toFixed(2) + ' vt=' + (video.currentTime || 0).toFixed(2) +
+      ' t0=' + ((D.manual[0] || [])[0] || '-') + ' a0=' + ((D.auto[0] || {}).start || '-');
+  }, 400);
+  // 把视图固定到人标开头，便于核对「视频内容 / 标注 / 缩略图」是否同一时刻
+  setTimeout(() => {
+    const at = +(new URLSearchParams(location.search).get('at') || 17.11);
+    D.span = +(new URLSearchParams(location.search).get('span') || 40);
+    D.view0 = Math.max(0, at - D.span * 0.3);
+    D.spanFull = false;
+    seekProject(at);
+    draw();
+    const drag = +(new URLSearchParams(location.search).get('drag') || 0);
+    if (drag){
+      // 模拟拖动主轨：标注应保持不动，视频画面应跟着移动
+      D.tracks[0].offset = drag;
+      refreshTLData();
+      seekProject(D.ph);
+      draw();
+    }
+  }, 2500);
+}
 function saveSoon(force){
   const now = Date.now();
   if (!force && now - D.lastSave < 2500) return;
