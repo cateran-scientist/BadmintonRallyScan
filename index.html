@@ -46,8 +46,33 @@
   #courtBar #courtInfo{font-size:12px;color:#cfd8e3;font-variant-numeric:tabular-nums;
         white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #courtBar button{flex:none;padding:4px 12px;font-size:12.5px;border-radius:999px;background:#252c35}
+  /* 「吸附」勾选：拖动端点时自动吸到最近的白色块中心 / 黄色块 */
+  #courtBar label{display:flex;align-items:center;gap:5px;font-size:12.5px;color:#cfd8e3;
+        white-space:nowrap;cursor:pointer;padding:0 4px;user-select:none}
+  #courtBar label input{width:13px;height:13px;margin:0;accent-color:#4a8fd6}
   #courtBar #courtDoneBtn{background:#2b6cb0;border-color:#3d7bbf}
   #courtBar #courtDoneBtn:hover{background:#3182ce}
+  /* 满窗标定（编辑 / 新增球场标定）：把这条轨道的**原片**（不裁剪）铺满整个浏览器窗口。
+     header / 右栏 / 时间轴 / 播放条全部让位，右上角只留「取消 / 保存」。 */
+  body.court-max header,body.court-max aside,body.court-max #tlbox,
+  body.court-max #videobar,body.court-max #lives,body.court-max #scan,
+  body.court-max #scanBadge{display:none !important}
+  body.court-max #left{height:100vh}
+  body.court-max #stage{height:100vh;border-radius:0;overflow:hidden}
+  #courtMaxBar{display:none;position:absolute;right:14px;top:14px;z-index:12;align-items:center;
+        gap:8px;padding:6px 8px 6px 12px;border-radius:10px;background:rgba(14,19,24,.90);
+        border:1px solid #3a4552;box-shadow:0 4px 16px rgba(0,0,0,.55)}
+  body.court-max #courtMaxBar{display:flex}
+  #courtMaxBar #courtMaxTip{font-size:12px;color:#9fb0c2;white-space:nowrap}
+  #courtMaxBar button{flex:none;padding:5px 14px;font-size:12.5px;border-radius:7px;
+        background:#252c35;border:1px solid #3a4552;color:#e6edf3;cursor:pointer}
+  #courtMaxBar button:hover{background:#2f3844}
+  #courtMaxBar #courtMaxSave{background:#2b6cb0;border-color:#3d7bbf}
+  #courtMaxBar #courtMaxSave:hover{background:#3182ce}
+  /* 窄窗口：右上角只留按钮，说明文字让位（否则整条会顶到屏幕外） */
+  @media (max-width:1100px){ #courtMaxBar #courtMaxTip{display:none} }
+  /* 满窗时右上角已有「保存」，左上的重复按钮藏掉，只留「吸附 / + 线」 */
+  body.court-max #courtBar #courtDoneBtn{display:none}
   .row label.chk{display:flex;align-items:center;gap:6px;font-size:13px;color:#cfd8e3;
                  white-space:nowrap;cursor:pointer;margin-right:4px}
   .row label.chk input{width:14px;height:14px;margin:0;accent-color:#4a8fd6}
@@ -307,10 +332,18 @@
       <div id="scanBadge">机标中…</div>
       <div id="courtBar">
         <span id="courtInfo"></span>
+        <label title="拖动端点（黄点）时，自动吸到放大镜里离十字线最近的白色块中心 / 黄色块">
+          <input type="checkbox" id="courtSnapChk" checked> 吸附</label>
         <button id="courtAddLineBtn" type="button"
                 title="新增一条参考线（如网带），拖到目标位置后右键线指定类别">+ 线</button>
         <button id="courtDoneBtn" type="button"
-                title="结束标定，并把这次的场地线存下来">完成标定</button>
+                title="把这次标定写回轨道并落盘">保存</button>
+      </div>
+      <!-- 满窗标定的右上角：取消 / 保存（编辑或新增场地标定都走这里） -->
+      <div id="courtMaxBar">
+        <span id="courtMaxTip">拖动端点 / 线身改标线 · 右键线改类别 · 空格播放暂停</span>
+        <button id="courtMaxCancel" type="button" title="放弃这次改动，恢复保存前的标定 (Esc)">取消</button>
+        <button id="courtMaxSave" type="button" title="把这次改动写回这条轨道，缩略图/播放窗口按新裁剪显示">保存</button>
       </div>
       <div id="videobar">
         <button id="playBtn" class="vb-icon" type="button" title="播放 (空格)" aria-label="播放">
@@ -572,6 +605,7 @@ const D = {
   /* 多视频轨道：tracks[0] 恒为主视频（不可删、只有一条场地标定，2026-12-08 定）。
      offset = 该视频自己的 0:00 落在时间轴上的位置（秒，可负）。 */
   tracks: [], tdrag: null, trackCell: [], courtPick: null, courtTrack: 0, ph: null, thumbTick: 0,
+  courtMove: null,           // 「移动球场标定」：{i, k, x}，等鼠标点左右落点（改生效时间）
   /* 项目时钟：主视频没有内容的区间，由它按墙钟推进播放头（见 clockTick） */
   clk: {on: false, t: 0, wall: 0, raf: 0, rep: 0, playTry: 0},
   alignBusy: false
@@ -1456,8 +1490,14 @@ let courtData = normCourt(null);
 let courtSel = -1;          // 当前选中的线下标
 let courtSelEnd = null;     // 选中的端点 0/1；null 表示整条线
 let courtEdit = false;
+/* 满窗标定：编辑 / 新增场地标定时，把该轨道的原片铺满窗口（见 applyLayout 的 courtMax 分支）。
+   标定结果先放在 courtDraft 里，只有点「保存」才写回 D.tracks ——
+   这样拖线时轨道缩略图不会跟着变（用户 2026-12-08 报的 bug）。 */
+let courtMax = false;
+let courtDraft = null;
 let courtDrag = null;
 let courtSaveT = 0;
+let courtSnapInfo = '';     // 上一次端点吸附的类型（浮条上显示「吸附：白色块中心 / 黄色块」）
 
 function normPt(v){
   if (!Array.isArray(v) || v.length !== 2) return null;
@@ -1710,6 +1750,7 @@ function mediaRect(el){
 }
 function dbgLayout(){
   const on = dbgAny();
+  if (courtMax){ dbgCv.style.display = 'none'; return false; }   // 满窗标定：不要调试层挡画面
   if (!on || video.videoWidth <= 0 || video.getBoundingClientRect().width <= 0){
     dbgCv.style.display = 'none';
     return false;
@@ -3418,15 +3459,16 @@ function roiDraw(w, h){
     roiCtx.fillText('右键线设类别：左边线/右边线/球网投影/网带/左右立柱/近底线/远底线', 10, 10);
   }
 }
-function drawLoupe(clientX, clientY){
+/* 放大镜的几何：源画面 / 源区域 / 十字线位置。
+   drawLoupe 与「端点吸附」必须共用同一份 —— 镜里看到的和吸到的那块要是同一块画面，
+   各算一套就会差一个常数偏移（放大镜踩过这个坑）。 */
+function loupeGeom(clientX, clientY){
   // 放大镜要跟「正在标定的那条轨道」走：标第二机位时取第二机位的画面，
   // 否则放大窗里永远是主视频（用户报的「第二轨没有放大镜」就是这个）。
   const src = courtTargetEl();
   const vw = (src && src.videoWidth) || 0;
   const vh = (src && src.videoHeight) || 0;
-  if (!courtEdit || !roiVisible() || !src || !(vw > 0) || !(vh > 0)){
-    loupeCv.style.display = 'none'; return;
-  }
+  if (!courtEdit || !roiVisible() || !src || !(vw > 0) || !(vh > 0)) return null;
   // ★ 用「画面矩形」而不是元素矩形：元素比画面宽时（object-fit: contain 留黑边，
   //   宽高比填错时就是这样）按元素矩形换算是错的，放大镜里看到的不是鼠标底下那块。
   // ★ 并且要和 courtPointFromEvent 用同一个矩形（roiCv 自己的矩形），否则端点坐标
@@ -3434,14 +3476,19 @@ function drawLoupe(clientX, clientY){
   let r = roiCv.getBoundingClientRect();
   if (!(r.width > 0) || !(r.height > 0)) r = mediaRect(src);
   const x = clientX - r.left, y = clientY - r.top;
-  if (x < 0 || y < 0 || x > r.width || y > r.height){
-    loupeCv.style.display = 'none'; return;
-  }
+  if (x < 0 || y < 0 || x > r.width || y > r.height) return null;
   const size = 190;
   const vx = x / r.width * vw, vy = y / r.height * vh;
-  const sw = Math.max(24, Math.min(vw, vh, vw * 0.025)), sh = sw;
-  const sx = Math.max(0, Math.min(vw - sw, vx - sw / 2));
-  const sy = Math.max(0, Math.min(vh - sh, vy - sh / 2));
+  // 源区域取整：吸附按像素块算，浮点取样会把同一条线糊成两列半像素
+  const sw = Math.round(Math.max(24, Math.min(vw, vh, vw * 0.025))), sh = sw;
+  const sx = Math.round(Math.max(0, Math.min(vw - sw, vx - sw / 2)));
+  const sy = Math.round(Math.max(0, Math.min(vh - sh, vy - sh / 2)));
+  return {src, vw, vh, size, vx, vy, sw, sh, sx, sy, scale: size / sw};
+}
+function drawLoupe(clientX, clientY){
+  const g = loupeGeom(clientX, clientY);
+  if (!g){ loupeCv.style.display = 'none'; return; }
+  const {src, vw, vh, size, vx, vy, sx, sy, sw, sh, scale} = g;
   const dpr = window.devicePixelRatio || 1;
   loupeCv.width = Math.round(size * dpr); loupeCv.height = Math.round(size * dpr);
   loupeCv.style.width = size + 'px'; loupeCv.style.height = size + 'px';
@@ -3452,7 +3499,6 @@ function drawLoupe(clientX, clientY){
     // 副轨还没解码出画面（preload=metadata）：这一下先不显示，别抛异常
     loupeCv.style.display = 'none'; return;
   }
-  const scale = size / sw;
   courtData.lines.forEach((l, li) => {
     const a = [(l.p1[0] * vw - sx) * scale, (l.p1[1] * vh - sy) * scale];
     const b = [(l.p2[0] * vw - sx) * scale, (l.p2[1] * vh - sy) * scale];
@@ -3480,6 +3526,137 @@ function drawLoupe(clientX, clientY){
   placeLoupe(loupeCv, clientX, clientY, size);
   loupeCv.style.display = 'block';
 }
+/* ---------- 端点吸附 ----------
+   拖动端点（黄点）时，在放大镜这块画面里找「白色块」（球场白线）和「黄色块」（网柱等），
+   取离十字线最近的那一块：
+     · 白色最近 → 吸到该块的中心（块内像素均值 ⇒ 落在线宽的中心线上）
+     · 黄色最近 → 吸到该块内离十字线最近的像素
+   颜色判据是在 annot.mp4 上实测的（绿胶 + 白线 + 黄柱），阈值见 SNAP_CFG。 */
+const SNAP_CFG = {
+  on: true,
+  white: [110, 45],            // [最暗通道下限, 通道极差上限]：够亮且几乎无色偏 → 白
+  yellow: [105, 85, 50, 30],   // [R下限, G下限, R−B下限, G−B下限]：排除纯红/纯绿
+  radius: 0.5,                 // 搜索半径 = 视野半径 × 该系数（视野外的块不吸）
+};
+const snapCv = document.createElement('canvas');
+const snapCtx = snapCv.getContext('2d', {willReadFrequently: true});
+function snapKindAt(d, i){
+  const r = d[i], g = d[i + 1], b = d[i + 2];
+  const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+  const mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+  const W = SNAP_CFG.white, Y = SNAP_CFG.yellow;
+  if (mn >= W[0] && mx - mn <= W[1]) return 1;
+  if (r >= Y[0] && g >= Y[1] && r - b >= Y[2] && g - b >= Y[3]) return 2;
+  return 0;
+}
+/* 在放大镜视野里找最近的白/黄块。返回 {x, y, kind, d}（视频像素）或 null。
+   距离按「块内离十字线最近的像素」算，不是按块中心算 —— 一条线横穿视野时，
+   它的中心离十字线可能很远，但线本身就在十字线脚下。 */
+function snapProbe(g){
+  const w = Math.round(g.sw), h = Math.round(g.sh);
+  if (!(w > 2 && h > 2)) return null;
+  if (snapCv.width !== w || snapCv.height !== h){ snapCv.width = w; snapCv.height = h; }
+  try{ snapCtx.drawImage(g.src, g.sx, g.sy, w, h, 0, 0, w, h); }
+  catch(_){ return null; }                 // 副轨还没解码出画面
+  let img;
+  try{ img = snapCtx.getImageData(0, 0, w, h); }catch(_){ return null; }
+  const px = img.data, N = w * h;
+  const lab = new Uint8Array(N);
+  for (let i = 0; i < N; i++) lab[i] = snapKindAt(px, i * 4);
+  const seen = new Uint8Array(N), stack = new Int32Array(N);
+  const cx = g.vx - g.sx, cy = g.vy - g.sy;    // 十字线在采样窗口里的位置
+  const best = [null, null, null];             // 1=白 2=黄 → {d, ax, ay, n, pts}
+  for (let i = 0; i < N; i++){
+    const k = lab[i];
+    if (!k || seen[i]) continue;
+    let sp = 0, n = 0, dmin = 1e9, ax = 0, ay = 0;
+    const pts = [];                            // 块内像素（白块要拿它算线的走向）
+    stack[sp++] = i; seen[i] = 1;
+    while (sp){                                // 8 邻域连通块
+      const j = stack[--sp];
+      const x = j % w, y = (j / w) | 0;
+      n++; pts.push(x, y);
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d < dmin){ dmin = d; ax = x + 0.5; ay = y + 0.5; }
+      for (let dy = -1; dy <= 1; dy++){
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        for (let dx = -1; dx <= 1; dx++){
+          const nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          const jj = ny * w + nx;
+          if (lab[jj] === k && !seen[jj]){ seen[jj] = 1; stack[sp++] = jj; }
+        }
+      }
+    }
+    const cur = best[k];
+    if (!cur || dmin < cur.d) best[k] = {d: dmin, ax, ay, n, pts};
+  }
+  const lim = Math.min(w, h) * SNAP_CFG.radius;
+  let pick = null;
+  for (const k of [1, 2]){
+    const b = best[k];
+    if (b && b.d <= lim && (!pick || b.d < pick.b.d)) pick = {k, b};
+  }
+  if (!pick) return null;
+  const b = pick.b;
+  // 白 → 线宽的中心（见 whiteCenter）；黄 → 块内离十字线最近的像素
+  let ax = b.ax, ay = b.ay;
+  if (pick.k === 1){ const c = whiteCenter(b, w, h, lab); ax = c[0]; ay = c[1]; }
+  // 吸附点飞太远就不吸（比如一条粗白线，中心离十字线半屏）：黄点会跑出放大镜，看着像失控
+  if (Math.hypot(ax - cx, ay - cy) > lim) return null;
+  return {x: g.sx + ax, y: g.sy + ay, kind: pick.k === 1 ? 'white' : 'yellow', d: b.d, n: b.n};
+}
+/* 白色块的「中心点」：以块内离十字线最近的像素为锚，用块的主方向当线的走向，
+   取锚点在「垂直于线」方向上的中点 —— 落在白线线宽的正中，而不是边缘。
+   （整块质心在断线/反光的碎片上会掉进空隙里，实测偏 4 px，不能用。） */
+function whiteCenter(b, w, h, lab){
+  const ax = b.ax, ay = b.ay, pts = b.pts;
+  let sx = 0, sy = 0, n = 0;
+  const near = [];
+  for (let i = 0; i < pts.length; i += 2){    // 只取锚点附近 13×13，别被远处的弯折带偏
+    const px = pts[i] + 0.5, py = pts[i + 1] + 0.5;
+    if (Math.abs(px - ax) <= 6.5 && Math.abs(py - ay) <= 6.5){ near.push(px, py); sx += px; sy += py; n++; }
+  }
+  if (n < 3) return [ax, ay];
+  const mx = sx / n, my = sy / n;
+  let cxx = 0, cyy = 0, cxy = 0;
+  for (let i = 0; i < near.length; i += 2){
+    const dx = near[i] - mx, dy = near[i + 1] - my;
+    cxx += dx * dx; cyy += dy * dy; cxy += dx * dy;
+  }
+  if (cxx + cyy < 1e-6) return [ax, ay];
+  const ang = 0.5 * Math.atan2(2 * cxy, cxx - cyy);   // 主方向 = 线的走向
+  const nx = -Math.sin(ang), ny = Math.cos(ang);      // 垂直于线
+  const inBlk = (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    return xi >= 0 && xi < w && yi >= 0 && yi < h && lab[yi * w + xi] === 1;
+  };
+  let tp = 0, tn = 0;
+  for (let t = 0.5; t <= 6; t += 0.5){ if (!inBlk(ax + nx * t, ay + ny * t)) break; tp = t; }
+  for (let t = 0.5; t <= 6; t += 0.5){ if (!inBlk(ax - nx * t, ay - ny * t)) break; tn = t; }
+  const off = (tp - tn) / 2;
+  return [ax + nx * off, ay + ny * off];
+}
+/* 拖动端点时调用：返回 {p: 归一化坐标, kind: 'white'|'yellow'}；没吸到返回 null。 */
+function snapEndpoint(g){
+  if (!SNAP_CFG.on || !g) return null;
+  const hit = snapProbe(g);
+  if (!hit) return null;
+  return {p: [hit.x / g.vw, hit.y / g.vh], kind: hit.kind, d: hit.d};
+}
+/* 「吸附」勾选：记住选择（和 debug 放大镜一样存 localStorage） */
+(function(){
+  const chk = $('courtSnapChk');
+  if (!chk) return;
+  try{ if (localStorage.getItem('court.snap') === '0') SNAP_CFG.on = false; }catch(_){}
+  chk.checked = SNAP_CFG.on;
+  chk.onchange = () => {
+    SNAP_CFG.on = chk.checked;
+    if (!SNAP_CFG.on) courtSnapInfo = '';
+    try{ localStorage.setItem('court.snap', SNAP_CFG.on ? '1' : '0'); }catch(_){}
+  };
+})();
 /* 放大窗位置：默认在光标「左上角」（不挡视线）。左上角超出画面区时不翻面，
    而是**贴紧画面边缘**；只有贴边后的窗口会压到鼠标指针时，才换到右下角。
    球场标定的放大镜和 debug 放大镜共用这一套。 */
@@ -3617,10 +3794,22 @@ function courtInfoText(){
   } else {
     s += '（整条线）';
   }
+  if (courtSnapInfo) s += '  ·  吸附：' + courtSnapInfo;
   el.textContent = s;
+}
+function postCourtState(data){
+  if (!D.path) return;
+  const mc = (D.tracks[0] && D.tracks[0].courts[0]) ? D.tracks[0].courts[0].court : data;
+  // 一次请求同时写 court（老字段，机标/脚点只认它）和 tracks，避免两次请求互相盖回
+  fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({path: D.path, court: mc, tracks: tracksPayload()})}).catch(() => {});
 }
 function saveCourtSoon(){
   clearTimeout(courtSaveT);
+  // ★ 标定编辑期间只改草稿（courtData），不碰 D.tracks：
+  //   以前这里一边拖一边写回轨道 → 裁剪框跟着变 → 时间轴缩略图在拖动时不停重抽，
+  //   而且一松手就落盘了、取消不掉。现在只有点「保存」才写回（courtSave）。
+  if (courtEdit) return;
   courtSaveT = setTimeout(() => {
     if (!D.path) return;
     const data = normCourt({lines: courtData.lines, net_px: courtData.netPx});
@@ -3632,28 +3821,113 @@ function saveCourtSoon(){
       D.tracks[0].courts = [{t: 0, court: data}];
       D.courtPick = {i: 0, k: 0};
     }
-    const mc = (D.tracks[0] && D.tracks[0].courts[0]) ? D.tracks[0].courts[0].court : data;
-    // 一次请求同时写 court（老字段，机标/脚点只认它）和 tracks，避免两次请求互相盖回
-    fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({path: D.path, court: mc, tracks: tracksPayload()})}).catch(() => {});
+    postCourtState(data);
     applyLayout();
   }, 350);
 }
 function setCourtEdit(on){
   courtEdit = !!on;
+  if (!courtEdit) courtMax = false;
   document.body.classList.toggle('court-edit', courtEdit);
-  const btn = $('courtEditBtn');           // 面板已删：浮条上的「完成标定」接管
+  document.body.classList.toggle('court-max', courtEdit && courtMax);
+  const btn = $('courtEditBtn');           // 面板已删：浮条上的「保存标定」接管
   if (btn){
-    btn.textContent = courtEdit ? '完成' : '编辑';
+    btn.textContent = courtEdit ? '保存' : '编辑';
     btn.classList.toggle('on', courtEdit);
   }
   roiCv.style.pointerEvents = courtEdit ? 'auto' : 'none';
   roiCv.style.cursor = courtEdit ? 'move' : 'default';
   if (!courtEdit) loupeCv.style.display = 'none';
   courtInfoText();
-  // 编辑期间画面是钉住的（applyLayout 里 return），点「完成」才按新裁剪框重排
-  if (!courtEdit) applyLayout();
+  // 进出都重排：进 = 铺满窗口的原片；出 = 回到时间轴上的多机位排版（按新裁剪框）
+  applyLayout();
   roiLayout();
+}
+/* 进标定编辑：画面切换成「这条轨道的原片铺满窗口」。
+   k >= 0 = 改已存的标定；isNew = 新增（先不写进 D.tracks，保存时才 push）。
+   编辑期间所有改动都只在 courtData 这个草稿里，缩略图/播放窗口不受影响。 */
+function seedCourtFor(tr, localT){
+  let base = null;
+  for (const c of ((tr && tr.courts) || [])){
+    if (!base || Math.abs(c.t - localT) < Math.abs(base.t - localT)) base = c;
+  }
+  if (base) return base.court;
+  const m = D.tracks[0] && D.tracks[0].courts && D.tracks[0].courts[0];
+  return m ? m.court : null;
+}
+function beginCourtEdit(i, k, localT, isNew){
+  const tr = D.tracks[i];
+  if (!tr) return;
+  if (courtEdit) courtCancel(true);          // 已经在标另一条：先把上一条恢复原样
+  const saved = (!isNew && tr.courts[k]) ? tr.courts[k] : null;
+  courtDraft = {
+    i,
+    k: saved ? k : -1,
+    t: saved ? +saved.t : Math.max(0, +(localT || 0)),
+    orig: saved ? JSON.parse(JSON.stringify(saved.court)) : null
+  };
+  D.courtPick = {i, k: saved ? k : -1};
+  D.courtTrack = i;
+  courtSel = -1; courtSelEnd = null;
+  setCourt(saved ? saved.court : seedCourtFor(tr, courtDraft.t));
+  courtMax = true;
+  setCourtEdit(true);
+  // 跳到这条标定生效的那一帧：要改的就是这一帧上的线
+  seekProject(courtDraft.t + (+tr.offset || 0));
+  applyLayout();
+  draw();
+  toast((isNew ? '新增' : '编辑') + '场地标定 @ ' + fmt(courtDraft.t) +
+        '：拖端点/线身改线，右键线改类别；右上角「保存」写回，Esc 取消', 6000);
+}
+/* 保存：把草稿写回轨道（老标定改 court，新标定 push），再落盘 */
+function courtSave(){
+  if (!courtDraft){ setCourtEdit(false); return; }
+  const d = courtDraft;
+  const tr = D.tracks[d.i];
+  const data = normCourt({lines: courtData.lines, net_px: courtData.netPx});
+  clearTimeout(courtSaveT);
+  let at = d.t;
+  if (tr){
+    if (d.k >= 0 && tr.courts[d.k]){
+      tr.courts[d.k].court = data;
+      D.courtPick = {i: d.i, k: d.k};
+      at = tr.courts[d.k].t;
+    } else {
+      const nc = {t: +d.t.toFixed(2), court: data};
+      tr.courts.push(nc);
+      tr.courts.sort((a, b) => a.t - b.t);
+      D.courtPick = {i: d.i, k: tr.courts.indexOf(nc)};
+      at = nc.t;
+    }
+    D.courtTrack = d.i;
+  }
+  courtDraft = null;
+  setCourtEdit(false);
+  invalidateGroundCache();            /* 标定变了：追踪/脚点缓存作废 */
+  postCourtState(data);               // 立刻写盘（不等 saveCourtSoon 的防抖）
+  applyLayout(); draw();
+  toast('场地标定已保存 @ ' + fmt(at), 2600);
+}
+/* 取消：丢掉草稿；改已有标定时把 D.tracks 里的值恢复原样（其实从没被改过） */
+function courtCancel(silent){
+  const d = courtDraft;
+  courtDraft = null;
+  clearTimeout(courtSaveT);
+  if (d){
+    const tr = D.tracks[d.i];
+    if (tr){
+      if (d.k >= 0 && tr.courts[d.k] && d.orig) tr.courts[d.k].court = normCourt(d.orig);
+      D.courtPick = {i: d.i, k: d.k};
+      D.courtTrack = d.i;
+    }
+    // 画面回到「播放头这一刻实际生效的那套标定」
+    const lt = Math.max(0, phNow() - (+((tr && tr.offset) || 0)));
+    const now = (tr && courtOfTrackAt(tr, lt)) || (tr && tr.courts && tr.courts[0]) || null;
+    setCourt(now ? now.court : (d.orig || null));
+  }
+  setCourtEdit(false);
+  applyLayout(); draw();
+  if (!silent) toast('已取消：这次没保存的改动已丢弃', 2600);
 }
 function courtPointFromEvent(e){
   const r = roiCv.getBoundingClientRect();
@@ -3718,6 +3992,7 @@ roiCv.addEventListener('pointermove', e => {
   const p = courtPointFromEvent(e);
   const l = courtData.lines[courtDrag.i];
   if (!l){ drawLoupe(e.clientX, e.clientY); return; }
+  courtSnapInfo = '';
   if (courtDrag.whole){
     const o = courtDrag.orig, s = courtDrag.start;
     const dx = p[0] - s[0], dy = p[1] - s[1];
@@ -3725,7 +4000,14 @@ roiCv.addEventListener('pointermove', e => {
                            [o.p2[0] + dx, o.p2[1] + dy]);
     if (cp){ l.p1 = cp[0]; l.p2 = cp[1]; }
   } else {
-    const q = clampPt(p);
+    let q = clampPt(p);
+    // ★ 端点吸附：十字线在鼠标处，吸附结果可能偏开几个像素（黄点落到线的中心线上）。
+    //   几何和放大镜共用一份，保证「镜里看到的那块」就是「吸的那块」。
+    const sn = snapEndpoint(loupeGeom(e.clientX, e.clientY));
+    if (sn){
+      courtSnapInfo = sn.kind === 'white' ? '白色块中心' : '黄色块';
+      q = clampPt(sn.p);
+    }
     if (courtDrag.e === 0) l.p1 = q; else l.p2 = q;
   }
   courtInfoText(); roiDraw(r.width, r.height); saveCourtSoon();
@@ -3736,8 +4018,11 @@ roiCv.addEventListener('pointermove', e => {
 roiCv.addEventListener('pointerup', e => {
   if (!courtDrag) return;
   courtDrag = null;
+  courtSnapInfo = '';                 // 松手后不再显示上一次的吸附类型
+  courtInfoText();
   try { roiCv.releasePointerCapture(e.pointerId); } catch(_){}
-  invalidateGroundCache();            /* ★ 拖完线标定已变，追踪/脚点缓存作废 */
+  // 注意：这里**不**作废追踪/脚点缓存 —— 拖线现在只是草稿，标定还没落盘；
+  // 真正改标定的是 courtSave()，缓存在那里统一作废。
   saveCourtSoon();
 });
 roiCv.addEventListener('pointerleave', () => { loupeCv.style.display = 'none'; });
@@ -3876,16 +4161,17 @@ if (dbgAny()) applyPeopleAlgo();
 // 开标定的入口在视频轨道右键菜单（新增 / 编辑 / 删除场地标线），
 // 标定期间画面上浮一条 #courtBar，里面是「+ 线」和「完成标定」。
 $('courtDoneBtn').onclick = () => {
-  setCourtEdit(false);
-  saveCourtSoon();                   // 点「完成标定」＝ 落盘这次标定
+  courtSave();                       // 点「保存」＝ 把这次草稿写回轨道并落盘
 };
+$('courtMaxSave').onclick = () => courtSave();
+$('courtMaxCancel').onclick = () => courtCancel();
 $('courtAddLineBtn').onclick = () => {
-  if (!courtEdit) setCourtEdit(true);
+  if (!courtEdit) return;             // 加线只存在于满窗标定里（浮条也只在标定时显示）
   // 在画面中间加一条水平参考线（unknown），用户拖到目标位置后右键设类别
   courtData.lines.push({p1: [0.30, 0.60], p2: [0.70, 0.60], type: 'unknown'});
   courtSel = courtData.lines.length - 1; courtSelEnd = null;
   invalidateGroundCache();            /* ★ 加线也是改标定 */
-  courtInfoText(); roiLayout(); saveCourtSoon();
+  courtInfoText(); roiLayout(); saveCourtSoon();   // 编辑期间 saveCourtSoon 只留草稿
   toast('已加一条线，拖到目标位置后右键设类别');
 };
 video.addEventListener('loadedmetadata', () => {
@@ -4085,6 +4371,8 @@ function switchVideo(dir){
 
 function navStep(dir){
   if (!D.path) return;
+  // 满窗标定时「±5s」就是字面意思：不要把播放头弹到上/下一个回合
+  if (courtEdit){ seekProject(phNow() + dir * NAV_STEP); draw(); return; }
   stepInList(dir);
 }
 
@@ -4096,18 +4384,24 @@ document.addEventListener('keydown', e => {
   if (!D.path) return;
   if (e.code === 'Space'){ e.preventDefault(); togglePlay(); return; }
   if (e.key === 'ArrowLeft'){
-    e.preventDefault(); if (e.shiftKey) switchVideo(-1); else navStep(-1); return;
+    e.preventDefault(); if (e.shiftKey && !courtEdit) switchVideo(-1); else navStep(-1); return;
   }
   if (e.key === 'ArrowRight'){
-    e.preventDefault(); if (e.shiftKey) switchVideo(1); else navStep(1); return;
+    e.preventDefault(); if (e.shiftKey && !courtEdit) switchVideo(1); else navStep(1); return;
   }
   if (e.key === 'ArrowUp'){ e.preventDefault(); stepVolume(1); return; }
   if (e.key === 'ArrowDown'){ e.preventDefault(); stepVolume(-1); return; }
   if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd'){ e.preventDefault(); stepRate(1); return; }
   if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract'){ e.preventDefault(); stepRate(-1); return; }
   const evType = MAN_KEY_MAP[e.key];
-  if (evType && D.showMan){ e.preventDefault(); markManAt(video.currentTime || 0, evType); return; }
-  if (e.key === 'Escape'){ menu.style.display = 'none'; closeVbPops(); }
+  if (evType && D.showMan && !courtEdit){ e.preventDefault(); markManAt(video.currentTime || 0, evType); return; }
+  if (e.key === 'Escape'){
+    const mOpen = menu.style.display === 'block';
+    menu.style.display = 'none'; closeVbPops();
+    if (cancelCourtMove()) return;
+    // 满窗标定中按 Esc ＝ 取消这次标定（不保存）
+    if (!mOpen && courtEdit) courtCancel();
+  }
 });
 // 某些浏览器在 keyup 才触发 checkbox/button 的 click，这里再挡一道
 document.addEventListener('keyup', e => { if (D.path && e.code === 'Space') e.preventDefault(); });
@@ -5497,6 +5791,30 @@ function courtFlagNear(tr, x){
   });
   return best;
 }
+/* 「移动球场标定」：改的是这条标定的**生效时间**（旗子在时间轴上左右挪），
+   不是把线在画面上平移。相邻两条标定的先后顺序不能换（换了等于换了生效区间），
+   所以落点夹在前后邻居之间。 */
+function clampCourtMoveT(tr, k, t){
+  const cs = tr.courts || [];
+  const lo = k > 0 ? cs[k - 1].t + 0.05 : 0;
+  const hi = (k + 1 < cs.length) ? cs[k + 1].t - 0.05 : (tr.dur || 0);
+  return Math.max(lo, Math.min(hi, Math.max(0, +t || 0)));
+}
+function startCourtMove(i, k){
+  const tr = D.tracks[i];
+  if (!tr || !tr.courts[k]) return;
+  D.courtMove = {i, k, x: null};
+  cv.style.cursor = 'grabbing';
+  draw();
+  toast('左右移动后点击落点：把 ' + fmt(tr.courts[k].t) + ' 这条标定挪到新的生效时间；Esc / 右键取消', 6000);
+}
+function cancelCourtMove(){
+  if (!D.courtMove) return false;
+  D.courtMove = null;
+  cv.style.cursor = '';
+  draw();
+  return true;
+}
 function openTrackMenu(i, x, localT, clientX, clientY){
   const tr = D.tracks[i];
   if (!tr) return;
@@ -5514,10 +5832,17 @@ function openTrackMenu(i, x, localT, clientX, clientY){
     ed.textContent = '编辑场地标线 · ' + fmt(c.t);
     ed.onclick = ev => {
       ev.stopPropagation(); menu.style.display = 'none';
-      useCourtPick(i, near); setCourtEdit(true);
-      toast('编辑 ' + fmt(c.t) + ' 起的场地标定，完成后点画面左上角的「完成标定」', 4500);
+      beginCourtEdit(i, near, c.t, false);
     };
     menu.appendChild(ed);
+    const mv = document.createElement('div');
+    mv.textContent = '↔ 移动球场标定（改生效时间）';
+    mv.title = '把这条标定挪到更早/更晚生效：左右移动后点击落点，Esc 取消';
+    mv.onclick = ev => {
+      ev.stopPropagation(); menu.style.display = 'none';
+      startCourtMove(i, near);
+    };
+    menu.appendChild(mv);
     const del = document.createElement('div');
     del.textContent = '✕ 删除场地标线 · ' + fmt(c.t);
     del.onclick = ev => {
@@ -6132,8 +6457,32 @@ function applyLayout(){
   const stage = $('stage');
   const vw0 = stage.clientWidth, vh0 = stage.clientHeight;
   if (!vw0 || !vh0) return;
-  const barH = ($('videobar') && $('videobar').offsetHeight) || 46;
-  const aw = Math.max(80, vw0 - 8), ah = Math.max(60, vh0 - barH - 10);
+  /* 满窗标定：只显示「正在标定的那条轨道」的原片（不裁剪、不拼格子），
+     铺满整个窗口（contain，按原片比例留黑边），标定线就画在它上面。 */
+  if (courtMax && courtEdit && courtDraft){
+    const i = courtDraft.i;
+    const el = trackEl(i);
+    if (el){
+      const [dw, dh] = trackDims(D.tracks[i], el);
+      placeVideo(el, {x: 0, y: 0, w: vw0, h: vh0}, null, dw || 1920, dh || 1080);
+      if (i !== 0) video.style.display = 'none';
+      const host = $('mtracks');
+      for (let k = 1; k < D.tracks.length; k++){
+        const e2 = host.children[k - 1];
+        if (!e2 || e2 === el) continue;
+        e2.style.display = 'none';
+        if (!e2.paused) e2.pause();
+      }
+      D.trackCell = [];                 // 没有格子裁剪：标定层/调试层都不要裁
+      dbgCv.style.display = 'none';
+      smoothCv.style.display = 'none';
+      roiLayout();                      // 标定层贴到画面的真实显示矩形上
+      return;
+    }
+  }
+  /* ★ 播放条是 overlay（贴在画面底部），排版区域 = 整个 stage：
+     以前这里减掉了播放条高度，画面就止步于播放条上方，看着像「控件排在所有画面下面」。 */
+  const aw = Math.max(80, vw0 - 8), ah = Math.max(60, vh0 - 8);
   const tt = phNow();
   let parts = [];
   if (D.layoutLock && D.layoutLock.length){
@@ -6441,6 +6790,30 @@ function drawVideoLanes(G){
       if (x < PADL - 3 || x > W - PADR + 4) continue;
       drawCourtFlag(x, y + h - 3);
     }
+    // 「移动球场标定」进行中：旗子跟着鼠标走，虚线标出将要落到的时间
+    if (D.courtMove && D.courtMove.i === ln.i && tr.courts[D.courtMove.k]){
+      const mv = D.courtMove, cm = tr.courts[mv.k];
+      const xm = (mv.x != null) ? Math.max(PADL, Math.min(W - PADR, mv.x))
+                                : xT((+tr.offset || 0) + cm.t);
+      const lt = clampCourtMoveT(tr, mv.k, tT(xm) - (+tr.offset || 0));
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = 'rgba(62,224,143,.95)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(xm + .5, y + 1); ctx.lineTo(xm + .5, y + h - 1); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      drawCourtFlag(xm, y + h - 3);
+      ctx.font = '10.5px "Segoe UI",sans-serif';
+      ctx.textBaseline = 'middle';
+      const lbl = fmt(lt);
+      const tw2 = ctx.measureText(lbl).width;
+      const right = xm + FLAG_W + 8 + tw2 < W - PADR;
+      const tx = right ? xm + FLAG_W + 8 : xm - 8 - tw2;
+      ctx.fillStyle = 'rgba(6,20,14,.85)';
+      ctx.fillRect(tx - 3, y + h / 2 - 8, tw2 + 6, 16);
+      ctx.fillStyle = '#8ef2c0';
+      ctx.fillText(lbl, tx, y + h / 2);
+    }
     // 左键提示：拖动改开头位置
     ctx.strokeStyle = 'rgba(255,255,255,.04)';
     ctx.beginPath(); ctx.moveTo(xa, y + h + 1.5); ctx.lineTo(xb, y + h + 1.5); ctx.stroke();
@@ -6613,22 +6986,8 @@ function addCourtAt(i, localT){
     toast('第一轨只允许一条场地标定（多机位以后再支持）', 5000);
     return;
   }
-  // 默认值：同轨时间最近的一条；没有就用第一轨当前的
-  let base = null;
-  const cs = (tr.courts || []).slice().sort((a, b) => a.t - b.t);
-  for (const c of cs){
-    if (!base || Math.abs(c.t - localT) < Math.abs(base.t - localT)) base = c;
-  }
-  const seed = base ? base.court
-    : (D.tracks[0].courts && D.tracks[0].courts.length ? D.tracks[0].courts[0].court : null);
-  const nc = {t: Math.max(0, +localT.toFixed(2)), court: normCourt(seed)};
-  tr.courts.push(nc);
-  tr.courts.sort((a, b) => a.t - b.t);
-  const k = tr.courts.indexOf(nc);
-  useCourtPick(i, k);
-  setCourtEdit(true);
-  saveTracksSoon(30);
-  toast('新增场地标定 @ ' + fmt(nc.t) + '：拖动端点/线身，右键线改类别，完成后点画面左上角的「完成标定」', 6000);
+  // 新增也走满窗编辑器：选好种子标定（默认取同轨时间最近的一条），保存时才写入
+  beginCourtEdit(i, -1, Math.max(0, +localT.toFixed(2)), true);
 }
 function deleteCourtAt(i, k){
   const tr = D.tracks[i];
@@ -7438,6 +7797,24 @@ function laneToggleAt(y){
 cv.addEventListener('pointerdown', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   if (e.button === 2) return;              // 右键在 contextmenu 里单独处理
+  // 「移动球场标定」：点哪落哪
+  if (D.courtMove){
+    e.preventDefault();
+    const mv = D.courtMove, tr = D.tracks[mv.i];
+    if (tr && tr.courts[mv.k]){
+      const lt = clampCourtMoveT(tr, mv.k, tT(x) - (+tr.offset || 0));
+      tr.courts[mv.k].t = +lt.toFixed(2);
+      D.courtMove = null;
+      cv.style.cursor = '';
+      saveTracksSoon(60);
+      draw();
+      toast('球场标定的生效时间改为 ' + fmt(tr.courts[mv.k].t) + '（这条轨道的本地时间）', 3200);
+    } else {
+      D.courtMove = null;
+      draw();
+    }
+    return;
+  }
   // 「视频」标题行上的 + / 对齐（画在画布上，命中见 vbtnAt）
   const vb = vbtnAt(x, y);
   if (vb && e.button === 0){
@@ -7486,6 +7863,13 @@ cv.addEventListener('pointerdown', e => {
 cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   hoverX = x;
+  if (D.courtMove){
+    D.courtMove.x = x;
+    cv.style.cursor = 'grabbing';
+    cv.title = '点击落点：把这条标定挪到这里（Esc 取消）';
+    draw();
+    return;
+  }
   if (D.tdrag){
     const tr = D.tracks[D.tdrag.i];
     if (tr){
@@ -7579,6 +7963,7 @@ cv.addEventListener('pointerup', e => {
 /* 时间轴右键：只在「人标」轨道上弹菜单（增/改/删），其它位置什么都不做 */
 cv.addEventListener('contextmenu', e => {
   e.preventDefault();
+  if (D.courtMove){ cancelCourtMove(); return; }   // 右键＝放弃移动
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const G = geom();
   const th = trackHit(x, y);
