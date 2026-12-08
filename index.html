@@ -7312,7 +7312,9 @@ function trkHot(i, kind){
    2026-12-08 夜：垃圾桶**所有轨道都有**（用户要求第一轨也能删，第二轨顺位继承成新的第一视频）；
    只有「对齐」仍然只给副轨（对齐的参照系就是第一轨）。位置照旧留空，几行竖着看还对得齐。
    §2026-12-08 深夜：「偏移调整」改名「编辑」，勾上后每行最左边多一个抓取点（grip），
-   上下拖它换轨道顺序 —— 老图标的槽位一律不动，nameX 也不动。 */
+   上下拖它换轨道顺序 —— 老图标的槽位一律不动，nameX 也不动。
+   §2026-12-08 深夜：「垃圾桶」和「对齐」也跟抓取点一样，**只有勾了「编辑」才画**；
+   位置照样留空（nameX 不变），所以勾 / 取消勾时轨道名不会左右跳。 */
 function trkCtrlRects(i){
   let x = TRKX;
   const r = {grip: [GRIP_X, GRIP_W], chk: [x, EYE_W]};
@@ -7458,8 +7460,9 @@ function drawVideoLanes(G){
   const wPlus = tlMiniBtn(D.vbtn, vx, vy0, '+',
         '加入一条视频轨道：在运行服务的这台电脑上选文件', false, 'add');
   tlCheckBtn(D.vbtn, vx + wPlus + 9, vy0, '编辑', !!D.offAdj,
-        '勾上后：①左右拖动轨道 = 调整它在时间轴上的偏移；' +
-        '②上下拖动每行最左边的抓取点 = 调整轨道上下顺序（拖到第 1 位就换第一视频）');
+        '勾上后：①每行左栏多出「删除」「对齐」两颗按钮和抓取点；' +
+        '②左右拖动轨道 = 调整它在时间轴上的偏移；' +
+        '③上下拖动每行最左边的抓取点 = 调整轨道上下顺序（拖到第 1 位就换第一视频）');
 
   for (const ln of G.tracks){
     const tr = D.tracks[ln.i];
@@ -7482,10 +7485,14 @@ function drawVideoLanes(G){
     // 眼睛：睁眼=参与播放，闭眼=隐藏（原来是勾选框）
     drawEyeIcon(R.chk[0], cy - EYE_H / 2, tr.on, trkHot(ln.i, 'chk'));
     drawMuteIcon(R.mute[0], cy, tr.muted, trkHot(ln.i, 'mute'));
-    // 垃圾桶：所有轨道都有（删第一轨 = 第二轨接替）；「对齐」只给副轨
-    drawDelIcon(R.del[0], cy, trkHot(ln.i, 'del'));
-    if (R.align)
-      drawAlignIcon(R.align[0], cy - ALN_H / 2, trkHot(ln.i, 'align'), D.alignBusy === ln.i);
+    // 垃圾桶 / 对齐：只有勾了「编辑」才画（和抓取点同一套：平时左栏只留眼睛 + 喇叭，
+    // 免得误点删轨）。槽位照样空着，名称起点不动。
+    if (D.offAdj){
+      // 垃圾桶：所有轨道都有（删第一轨 = 第二轨接替）；「对齐」只给副轨
+      drawDelIcon(R.del[0], cy, trkHot(ln.i, 'del'));
+      if (R.align)
+        drawAlignIcon(R.align[0], cy - ALN_H / 2, trkHot(ln.i, 'align'), D.alignBusy === ln.i);
+    }
     let cx = R.nameX;
     // 名字：栏宽放不下时用「…」截断，命中矩形记进 D.vname，hover 显示全名
     ctx.fillStyle = ln.i === 0 ? '#e6edf3' : '#cfd8e3';
@@ -7633,9 +7640,9 @@ function trackCtrlHit(x, y){
   const cy = hit.ln.y + hit.ln.h / 2;
   const R = trkCtrlRects(hit.i);
   // 竖向放宽到整行（图标只有 12 px 高，按图标本身点不中）
-  // grip（抓取点）只在勾了「编辑」时才算命中 —— 不勾时它根本不在画面上
+  // grip / del / align 只在勾了「编辑」时才算命中 —— 不勾时它们根本不在画面上
   for (const kind of ['grip', 'chk', 'mute', 'del', 'align']){
-    if (kind === 'grip' && !D.offAdj) continue;
+    if (!D.offAdj && (kind === 'grip' || kind === 'del' || kind === 'align')) continue;
     const r = R[kind];
     if (!r) continue;
     if (x >= r[0] - 2 && x <= r[0] + r[1] + 2 && y >= cy - 9 && y <= cy + 9)
@@ -8871,8 +8878,8 @@ cv.addEventListener('pointermove', e => {
            : (nm && nm.cut) ? nm.name
            : thHover ? (D.offAdj ? '左右拖动改这条视频在时间轴上的偏移（松手保存）；' +
                                     '要换上下顺序，抓这行最左边那排小圆点'
-                                 : '勾选「编辑」后才能左右拖动轨道 / 拖抓取点换顺序；' +
-                                   '现在左键只是定位播放头')
+                                 : '勾选「编辑」后才会出现「删除」「对齐」按钮和抓取点，' +
+                                   '也才能左右拖动轨道；现在左键只是定位播放头')
            : '';
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
