@@ -11,7 +11,7 @@ VAR = 'ylp640_256'
 PT = json.load(open(ROOT / 'sig' / ('pose_tracks_%s.json' % VAR), encoding='utf-8'))
 ROWS = PT['rows']
 
-ITEMS = [
+WORST = [
     (28, 3010, 'cici? #28 2997-3025'),
     (43, 5090, 'cici? #43 5084-5099'),
     (43, 5040, 'cici? #43 5003-5082'),
@@ -28,6 +28,25 @@ ITEMS = [
     (36, 4900, 'zpy #36 4852-5099'),
     (32, 4900, 'zh #32 4345-5058'),
 ]
+
+# --zh：§30B.8(4) 核对「C 的 7 个错为什么全落在张华身上」——同一人跨 170 s 的衣着是否一致
+ZH = [
+    (2, 30, 'ZH #2 0-75  t=1.0s'),
+    (2, 60, 'ZH #2 0-75  t=2.0s'),
+    (2, 150, 'ZH #2 86-267 t=5.0s'),
+    (2, 250, 'ZH #2 86-267 t=8.3s'),
+    (6, 360, 'ZH #6 345-380 t=12.0s'),
+    (31, 3400, 'ZH #31 3271-4264 t=113s'),
+    (31, 4000, 'ZH #31 t=133s'),
+    (32, 4400, 'ZH #32 4345-5058 t=147s'),
+    (32, 4900, 'ZH #32 t=163s'),
+    (32, 5090, 'ZH #32 5080-5099 t=170s'),
+    (1, 200, 'GUO #1'),
+    (3, 200, 'LIANG #3'),
+]
+
+ITEMS = ZH if '--zh' in sys.argv else WORST
+OUT = 'idlab_zhang.png' if '--zh' in sys.argv else 'idlab_worst.png'
 
 cap = cv2.VideoCapture(str(ROOT / 'annot.mp4'))
 W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)); H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -69,6 +88,5 @@ out = np.full((rows * (th + 26), ncol * tw, 3), 20, np.uint8)
 for i, t in enumerate(tiles):
     r, c = divmod(i, ncol)
     out[r * (th + 26):r * (th + 26) + th, c * tw:c * tw + t.shape[1]] = t
-Path(ROOT / 'sig' / 'idlab_worst.png').write_bytes(b'')
-cv2.imwrite(str(ROOT / 'sig' / 'idlab_worst.png'), out)
-print('已写 sig/idlab_worst.png  %dx%d  图块 %d' % (out.shape[1], out.shape[0], len(tiles)))
+cv2.imwrite(str(ROOT / 'sig' / OUT), out)
+print('已写 sig/%s  %dx%d  图块 %d' % (OUT, out.shape[1], out.shape[0], len(tiles)))
