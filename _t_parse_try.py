@@ -203,52 +203,67 @@ for w_ in sorted({m[1] for m in metainfo}):
                                        fmt(vals['鞋']), fmt(vals['手臂']), fmt(vals['腿'])))
 print()
 
-# ---------------- Part D：可视化（只显示目标人物的框内解析） ----------------
-PAL = {0: (40, 40, 40), 1: (60, 200, 220), 2: (110, 90, 60), 3: (170, 170, 170), 4: (60, 60, 235),
-       5: (200, 120, 240), 6: (200, 160, 40), 7: (240, 120, 120), 8: (120, 200, 200),
-       9: (90, 230, 90), 10: (40, 190, 40), 11: (200, 200, 255), 12: (240, 190, 60),
-       13: (200, 150, 40), 14: (60, 240, 240), 15: (20, 190, 190), 16: (180, 60, 240),
-       17: (240, 240, 120)}
-TILE = 300
+# ---------------- Part D：可视化（只看 上衣 / 裤；中文走 PIL） ----------------
+from PIL import Image, ImageDraw, ImageFont
+
+F = 'C:/Windows/Fonts/msyh.ttc'
+FB = 'C:/Windows/Fonts/msyhbd.ttc'
+f_t = ImageFont.truetype(FB, 21)
+f_c = ImageFont.truetype(F, 15)
+f_l = ImageFont.truetype(F, 14)
+
+C_UP = np.array([60, 60, 235], np.float32)      # BGR → 屏上红：上衣
+C_PA = np.array([235, 150, 50], np.float32)     # BGR → 屏上蓝：裤裙
+
+TILE = 288
 by_w = {}
 for i_, m_ in enumerate(metainfo):
     by_w.setdefault(m_[1], []).append(i_)
 ex = []
 for w_ in sorted(by_w):
-    ex.append(by_w[w_][len(by_w[w_]) // 2])
-ex = ex[:6]
-rows = []
-for i_ in ex:
-    fr_img = metainfo[i_][3]
-    lab_img = labels[i_]
-    x0, y0, x1, y1 = masks[i_]
-    y1 = min(y1, fr_img.shape[0]); x1 = min(x1, fr_img.shape[1])
-    keep = np.zeros(fr_img.shape[:2], bool)
-    keep[max(0, y0):y1, max(0, x0):x1] = True
-    ov = np.zeros_like(fr_img)
-    for j in range(NL):
-        ov[lab_img == j] = PAL.get(j, (80, 80, 80))
-    g = cv2.cvtColor(fr_img, cv2.COLOR_BGR2GRAY)
-    g = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
-    a_ = (0.40 * fr_img + 0.60 * ov).astype(np.uint8)
-    vis = np.where(keep[:, :, None], a_, (0.45 * g).astype(np.uint8))
-    vis = cv2.resize(vis, (TILE, TILE), interpolation=cv2.INTER_NEAREST)
-    # 框内类别占比
-    frac_i = frac[i_]
-    cap_ = '%s %dpx  上衣%.0f%% 裤%.0f%% 鞋%.0f%%' % (
-        HN[metainfo[i_][1]][:5], int(metainfo[i_][2]),
-        100 * frac_i[4], 100 * frac_i[6], 100 * (frac_i[9] + frac_i[10]))
-    cv2.putText(vis, cap_, (3, TILE - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (255, 255, 255), 1, cv2.LINE_AA)
-    rows.append(vis)
+    lst = by_w[w_]
+    ex.append(lst[len(lst) // 3])
+    ex.append(lst[-1 - len(lst) // 4])
+ex = ex[:12]
 
-canvas = np.full((36 + ((len(rows) + 2) // 3) * TILE, TILE * 3 + 8, 3), 16, np.uint8)
-for i_, t_ in enumerate(rows):
-    r_, c_ = divmod(i_, 3)
-    canvas[36 + r_ * TILE:36 + r_ * TILE + TILE, c_ * (TILE + 4):c_ * (TILE + 4) + TILE] = t_
-lx = 8
-for jn, j in (('上衣', 4), ('裤/裙', 6), ('鞋', 9), ('手臂皮肤', 14), ('腿皮肤', 12), ('脸', 11), ('头发', 2)):
-    cv2.rectangle(canvas, (lx, 8), (lx + 14, 22), PAL[j], -1)
-    cv2.putText(canvas, jn, (lx + 18, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 220, 220), 1, cv2.LINE_AA)
-    lx += 132
-cv2.imwrite(str(P.out('parse_try.png')), canvas)
-print('已写 sig/parse_try.png（%d 张，只显示目标人框内）' % len(rows))
+tiles = []
+caps = []
+for i_ in ex:
+    crop = metainfo[i_][3]
+    lab_ = labels[i_]
+    m_up = lab_ == 4
+    m_pa = np.isin(lab_, (5, 6, 7))
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    base = (0.55 * cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)).astype(np.float32)
+    vis = base.copy()
+    vis[m_up] = 0.25 * base[m_up] + 0.75 * C_UP
+    vis[m_pa] = 0.25 * base[m_pa] + 0.75 * C_PA
+    x0, y0, x1, y1 = masks[i_]
+    x1 = min(x1, vis.shape[1]); y1 = min(y1, vis.shape[0])
+    cv2.rectangle(vis, (max(0, x0), max(0, y0)), (max(0, x1 - 1), max(0, y1 - 1)), (150, 150, 150), 1)
+    t = cv2.resize(vis.astype(np.uint8), (TILE, TILE), interpolation=cv2.INTER_AREA)
+    f_ = frac[i_]
+    caps.append('%s 框高%d  上衣%.0f%% 裤%.0f%%' % (HN[metainfo[i_][1]][:6], metainfo[i_][2],
+                                                   100 * f_[4], 100 * (f_[5] + f_[6] + f_[7])))
+    tiles.append(t)
+
+COLS = 4
+ROWS = max(1, (len(tiles) + COLS - 1) // COLS)
+canvas = np.full((56 + ROWS * (TILE + 24), TILE * COLS + 8 * (COLS + 1), 3), 18, np.uint8)
+for i_, t_ in enumerate(tiles):
+    r_, c_ = divmod(i_, COLS)
+    X = 8 + c_ * (TILE + 8); Y = 56 + r_ * (TILE + 24)
+    canvas[Y:Y + TILE, X:X + TILE] = t_
+
+img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+d = ImageDraw.Draw(img)
+d.text((10, 6), 'SegFormer-B0 服装解析（18 类）在 1.25× 框裁剪上的结果', font=f_t, fill=(238, 238, 238))
+d.text((10, 32), '只画「上衣」（红）与「裤裙」（蓝），其余一律灰掉；细灰框 = 检测框；右上角数字 = 框高、框内该类别占比。',
+       font=f_l, fill=(158, 158, 158))
+for i_, t_ in enumerate(tiles):
+    r_, c_ = divmod(i_, COLS)
+    X = 8 + c_ * (TILE + 8); Y = 56 + r_ * (TILE + 24) + TILE + 3
+    d.text((X, Y), caps[i_], font=f_c, fill=(192, 192, 192))
+out = P.out('parse_try.png')
+img.save(out)
+print('已写', out.name, '(%d 张)' % len(tiles))
