@@ -22,17 +22,17 @@ from pathlib import Path
 
 import numpy as np
 
+import _t_paths as P
 ROOT = Path('P:/tracknet')
 VAR = 'ylp640_256'
 MIN_SEG = 20
 MIN_IN = 15
 NF = 5
 
-z = np.load(ROOT / 'sig' / ('chroma_lab3_%s.npz' % VAR), allow_pickle=True)
+z = np.load(P.cache(VAR, 'chroma_lab3'), allow_pickle=True)
 META, NA, NI, MA3, MI3, CN = z['meta'], z['na'], z['ni'], z['ma3'], z['mi3'], z['cn']
 NAMES = [str(x) for x in z['names']]; NS = len(NAMES); D3 = NS * 3
-LB = json.load(open(ROOT / 'labels' / ('identity_labels_%s.json' % VAR), encoding='utf-8'))['data']
-HN = list(LB['names'])
+HN, _LB = P.load_idlab(VAR)
 frame = META[:, 0].astype(int); tid = META[:, 1].astype(int); segi = META[:, 2].astype(int)
 who = META[:, 3].astype(int); f0a = META[:, 4].astype(int); f1a = META[:, 5].astype(int)
 
