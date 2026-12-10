@@ -74,8 +74,12 @@
   .row label.chk{display:flex;align-items:center;gap:6px;font-size:13px;color:#cfd8e3;
                  white-space:nowrap;cursor:pointer;margin-right:4px}
   .row label.chk input{width:14px;height:14px;margin:0;accent-color:#4a8fd6}
-  #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  #empty{position:absolute;inset:0;display:flex;flex-direction:column;gap:14px;
+         align-items:center;justify-content:center;text-align:center;line-height:1.75;
          color:#5b6878;font-size:14px;background:#0d1116}
+  #emptyAddVideo{display:none;padding:8px 18px;font-size:13px;border-radius:7px;cursor:pointer;
+                 border:1px solid #33404e;background:#1e2731;color:#c3cedb;font-family:inherit}
+  #emptyAddVideo:hover{background:#2b3644;color:#fff}
   #lives{position:absolute;top:14px;left:14px;display:none;
          flex-direction:column;gap:6px;align-items:flex-start;z-index:6;pointer-events:none}
   /* 两行标签常驻显示：不在回合里时底色变淡，图标始终清晰可见 */
@@ -267,6 +271,20 @@
   #toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:rgba(20,26,33,.96);
          border:1px solid #3a4552;border-radius:8px;padding:8px 16px;font-size:13px;display:none;z-index:20;
          max-width:70vw;text-align:center}
+  /* 打开项目时的数据核对提示（任务书 §5）：右下角一块，可关；没有不对的事就不出现 */
+  #projchk{position:fixed;right:14px;bottom:14px;z-index:26;display:none;max-width:540px;
+           background:rgba(24,21,17,.97);border:1px solid #6b5030;border-radius:9px;
+           padding:10px 12px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:12.5px;line-height:1.55}
+  #projchk.bad{border-color:#7a3a3a;background:rgba(28,18,18,.97)}
+  #projchk .h{display:flex;gap:8px;align-items:flex-start}
+  #projchk .ttl{color:#f5c518;font-weight:600;margin-bottom:4px;font-size:12.5px}
+  #projchk.bad .ttl{color:#ff9a9a}
+  #projchk ul{margin:2px 0 0 16px;padding:0;color:#dfe6ee}
+  #projchk li{margin:3px 0}
+  #projchk .ft{color:#8b98a6;margin-top:7px;font-size:11.5px}
+  #projchk .x{margin-left:auto;cursor:pointer;color:#8b98a6;border:none;background:none;
+              font-size:14px;line-height:1;padding:0 2px}
+  #projchk .x:hover{color:#fff}
   #menu{position:fixed;display:none;z-index:30;background:#20272f;border:1px solid #3a4552;
         border-radius:7px;min-width:200px;padding:4px;box-shadow:0 8px 26px rgba(0,0,0,.5)}
   #menu div{padding:7px 10px;border-radius:5px;cursor:pointer;font-size:12.5px;white-space:nowrap}
@@ -322,6 +340,26 @@
   .mi kbd{font-family:inherit;font-size:11px;color:#7f8b99;letter-spacing:.2px}
   .msep{height:1px;background:var(--line);margin:2px 4px}
   .mhint{font-size:11.5px;color:var(--dim);line-height:1.55;padding:0 4px}
+  /* 文件菜单底部的「最近打开」：一行一个项目，左名右目录 */
+  #pFile{min-width:312px;max-height:calc(100vh - 88px);overflow-y:auto}
+  #pFile > *{flex:0 0 auto}
+  .mhead{display:flex;align-items:center;justify-content:space-between;gap:8px;
+         padding:0 4px;font-size:11.5px;color:var(--dim)}
+  .mhead button{background:none;border:0;padding:2px 5px;border-radius:4px;font-size:11.5px;
+                color:var(--dim);cursor:pointer;font-family:inherit}
+  .mhead button:hover:not(:disabled){background:#2b3644;color:#e6edf3}
+  .mhead button:disabled{opacity:.35;cursor:default}
+  .reclist{display:flex;flex-direction:column;gap:1px;max-height:246px;overflow-y:auto;margin:-3px 0}
+  .rec{display:flex;align-items:baseline;gap:10px;width:100%;background:none;border:0;
+       border-radius:6px;padding:5px 9px;font-size:12.6px;color:#e6edf3;cursor:pointer;
+       text-align:left;font-family:inherit}
+  .rec:hover{background:#2b3644}
+  .rec .nm{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rec .dir{flex:0 0 auto;font-size:11px;color:#7f8b99;max-width:118px;
+            overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .rec.miss{color:#7f8b99}
+  .rec.miss .nm{text-decoration:line-through}
+  .rec.miss .dir{color:#e0705a}
   /* 菜单条右侧的状态区：人标几个 / 机标进度，不展开菜单也能看到 */
   #barStatus{margin-left:auto;display:flex;align-items:center;gap:12px;padding:0 6px;
              font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;min-width:0}
@@ -347,11 +385,17 @@
     <div class="mpanel" id="pFile">
       <button class="mi" id="projNewBtn" type="button">新建项目…<kbd>Ctrl+N</kbd></button>
       <button class="mi" id="projOpenBtn" type="button">打开项目…<kbd>Ctrl+O</kbd></button>
+      <button class="mi" id="projAddVideoBtn" type="button" title="给当前项目放一条视频（空项目第一次放视频，或换掉主视频）">添加视频…</button>
+      <div class="msep"></div>
       <button class="mi" id="projSaveBtn" type="button">保存项目<kbd>Ctrl+S</kbd></button>
       <button class="mi" id="projSaveAsBtn" type="button">另存为…<kbd>Ctrl+Shift+S</kbd></button>
       <div class="msep"></div>
       <button class="mi" id="projRenameBtn" type="button">重命名项目…</button>
+      <button class="mi" id="projGatherBtn" type="button" title="把这个项目散在程序目录里的数据（人形轨迹 / 缩略图 / 信号 / 模型）按 §4.2 的命名搬进与项目文件同名的文件夹。先列清单与体积，确认后才动；用移动不用复制">收拢到项目文件夹…</button>
       <button class="mi" id="projCloseBtn" type="button">关闭项目</button>
+      <div class="msep"></div>
+      <div class="mhead"><span>最近打开</span><button id="projRecentClear" type="button" title="清空最近打开列表（只清记录，不动任何项目文件）">清空</button></div>
+      <div class="reclist" id="projRecent"></div>
       <div class="msep"></div>
       <div class="mhint" id="projFileHint">还没有打开项目</div>
     </div>
@@ -438,7 +482,10 @@
 <main>
   <section id="left">
     <div id="stage" tabindex="0">
-      <div id="empty">从「文件 → 新建项目」开始：选一条视频，或打开已有项目</div>
+      <div id="empty">
+        <div id="emptyMsg">从「文件 → 新建项目」开始</div>
+        <button id="emptyAddVideo" type="button">添加视频…</button>
+      </div>
       <video id="v" preload="auto" playsinline></video>
       <div id="mtracks" aria-hidden="true"></div>
       <canvas id="roiCv" aria-hidden="true"></canvas>
@@ -644,6 +691,17 @@
 </main>
 
 <div id="toast"></div>
+<!-- 打开项目时的数据核对提示（任务书 §5）：只提示、不重算。没错就不出现。 -->
+<div id="projchk">
+  <div class="h">
+    <div style="flex:1">
+      <div class="ttl"></div>
+      <ul></ul>
+      <div class="ft"></div>
+    </div>
+    <button class="x" type="button" title="关掉">✕</button>
+  </div>
+</div>
 <div id="menu"></div>
 
 <script>
@@ -657,6 +715,9 @@ const slowAud = $('slowAudio');
 const SLOW_RATE = 0.25;
 const SLOW_FACTOR = 1 / SLOW_RATE;      // 慢放文件长度 = 原片 × 4
 let slowAudActive = false, slowAudUrl = '', slowAudTimer = null;
+/* 当前项目的摘要（服务端才是真相）。★ 声明必须在这儿：renderList 要读 PROJ.open
+   判断「空项目」，而 renderList 比后面那段项目代码更早可能被执行，放那儿会撞 TDZ。 */
+let PROJ = {open: false, name: '', path: '', main: '', dirty: false, readonly: false, warn: ''};
 const D = {
   path: null, name: '', duration: 0, token: null, proxyToken: null,
   fps: 30, rate: 1,
@@ -5705,9 +5766,49 @@ setInterval(syncMarks, 3000);
 
 /* ---------- 打开视频 ---------- */
 /* 「打开视频」按钮已经去掉：打开视频只走「文件 → 新建项目」（选主视频）或「打开项目」。 */
+/* 打开项目后核对「这份数据还是不是这个项目的」（后端 assets_check，任务书 §5）。
+   有 bad：红框 + 逐条写清「记录值 → 现在值」；只有 info（重写过一遍、字节数没变）：黄框。
+   只读项目后端根本不核对（§5：直接进入只读模式，不核对也不提示）。 */
+function showProjChk(chk){
+  const box = $('projchk');
+  if (!box) return;
+  if (!chk || chk.readonly || !chk.items || !chk.items.length){
+    box.style.display = 'none';
+    return;
+  }
+  const bad = chk.items.filter(x => x.level === 'bad');
+  box.classList.toggle('bad', bad.length > 0);
+  const nm = PROJ.name ? ('「' + PROJ.name + '」') : '';
+  box.querySelector('.ttl').textContent = bad.length
+    ? ('项目' + nm + '的数据对不上（' + bad.length + ' 项）')
+    : ('项目' + nm + '的数据重写过（' + chk.items.length + ' 项，不影响使用）');
+  const ul = box.querySelector('ul');
+  ul.innerHTML = '';
+  for (const it of chk.items){
+    const li = document.createElement('li');
+    li.textContent = it.msg;
+    if (it.level !== 'bad') li.style.color = '#9fb0bf';
+    li.title = '记录值：' + (it.recorded || '—') + '\n现在：' + (it.current || '—');
+    ul.appendChild(li);
+  }
+  box.querySelector('.ft').textContent =
+    '只提示、不自动重算覆盖（任务书 §5）。鼠标停在某一行上能看到「记录值 / 现在」。';
+  box.style.display = 'block';
+}
+if ($('projchk')) $('projchk').querySelector('.x').onclick = () => { $('projchk').style.display = 'none'; };
+
 function afterOpenCommon(j){
   applyOpen(j);
   setProject(j.project || null);
+  showProjChk(j && j.assets);
+  /* 没开项目、直接打开了一条归属某项目的视频（只剩老接口 / 脚本会这么做）：
+     标注只在项目文件里，这里看到的是空的 —— 说清楚该走哪条路（§46）。 */
+  if (j && j.owner && !(j.project && j.project.open)){
+    const st = String(j.owner).split(/[\\/]/).pop()
+      .replace(/\.tnproj\.json$/i, '').replace(/\.json$/i, '');
+    toastOnce('这个视频属于项目「' + (st || '未知') +
+              '」：标注只在项目文件里，请用「文件 → 打开项目」打开', 8000);
+  }
 }
 
 /* 用覆盖账本构造一个「非运行」的检测状态：即使当前没有机标作业，
@@ -6307,6 +6408,7 @@ function renderList(){
   if (!list.length){
     let msg;
     if (D.hiddenShort) msg = '全部 ' + D.hiddenShort + ' 个回合都短于 5 秒，已被「长回合」隐藏。';
+    else if (!D.path && PROJ.open) msg = '这个项目还没有视频。<br>点「文件 → 添加视频…」放一条进来。';
     else if (!D.path) msg = '还没有打开项目。<br>从「文件 → 新建项目」开始。';
     else if (D.listAlgo !== 'auto') msg = escapeHtml(D.friendInfo || '朋友算法正在计算…');
     else msg = '还没有机标结果。<br>点「机标」开始。';
@@ -9847,8 +9949,9 @@ setInterval(renderBarStatus, 800);
 
 /* ================= 项目（标题栏项目名 + 文件菜单里的五条命令） ================= */
 /* 服务端是唯一的真相：项目文件里装着轨道表、界面开关、播放头、人标、机标；
-   前端这边只留一份「当前项目」的摘要用来显示标题和菜单状态。 */
-let PROJ = {open: false, name: '', path: '', main: '', dirty: false};
+   前端这边只留一份「当前项目」的摘要用来显示标题和菜单状态。
+   ★ PROJ 的赋值在这里，但**声明**在文件顶部的 D 旁边：renderList 里要读 PROJ.open
+     判断「空项目」，而 renderList 可能在脚本更早的位置被执行，放这儿会撞 TDZ。 */
 
 /* 标题栏显示什么：**存过盘就用项目文件名**（去掉 .tnproj.json 后缀），
    没存过才用文件里记的 name。用户明确要求「就用项目文件名字」（2026-12-08），
@@ -9866,8 +9969,10 @@ function projTitle(){
 function setProject(p){
   PROJ = p ? {
     open: !!p.open, name: p.name || '', path: p.path || '', main: p.main || '',
-    dirty: !!p.dirty
-  } : {open: false, name: '', path: '', main: '', dirty: false};
+    dirty: !!p.dirty, readonly: !!p.readonly, warn: p.warn || ''
+  } : {open: false, name: '', path: '', main: '', dirty: false, readonly: false, warn: ''};
+  // /api/project 与各项目接口都会捎带最近打开列表，顺手刷一次文件菜单
+  if (p && p.recent) renderRecent(p.recent);
   const el = $('projName');
   const nm = projTitle();
   el.textContent = nm;
@@ -9878,21 +9983,29 @@ function setProject(p){
     dot.className = 'dot'; dot.textContent = '●';
     el.appendChild(dot);
   }
-  document.title = (PROJ.open ? nm + ' · ' : '') + '羽毛球视频回合自动检测';
+  document.title = (PROJ.open ? nm + (PROJ.readonly ? '（只读）' : '') + ' · ' : '')
+                 + '羽毛球视频回合自动检测';
   let hint;
   if (!PROJ.open) hint = '还没有打开项目';
   else if (!PROJ.path) hint = '还没保存过 —— 按 Ctrl+S 存成 .tnproj.json';
   else hint = PROJ.path;
   $('projFileHint').textContent = hint;
   $('projFileHint').title = PROJ.path || '';
-  for (const id of ['projSaveBtn', 'projSaveAsBtn', 'projRenameBtn', 'projCloseBtn']){
-    const b = $(id); if (b) b.disabled = !PROJ.open;
+  for (const id of ['projSaveBtn', 'projSaveAsBtn', 'projRenameBtn', 'projGatherBtn',
+                    'projCloseBtn']){
+    const b = $(id); if (b) b.disabled = !PROJ.open || (PROJ.readonly && id !== 'projCloseBtn');
   }
-  // 没有项目也没有视频：时间轴（一堆空轨道）收起来，只留「从文件 → 新建项目开始」
+  if ($('projAddVideoBtn')) $('projAddVideoBtn').disabled = !PROJ.open;
+  // 空项目（有项目文件、还没放视频）：画布中央给一句话 + 一个「添加视频」按钮
+  const emMsg = $('emptyMsg'), emBtn = $('emptyAddVideo');
+  if (emMsg) emMsg.innerHTML = !PROJ.open ? '从「文件 → 新建项目」开始'
+    : (D.path ? '' : '这个项目还没有视频');
+  if (emBtn) emBtn.style.display = (PROJ.open && !D.path) ? 'inline-block' : 'none';
+  // 时间轴（一堆空轨道）只在真有视频时放出来；空项目看画布中央的提示就够了
   const tb = $('tlbox');
   if (tb){
     const wasHidden = tb.style.display === 'none';
-    tb.style.display = (PROJ.open || D.path) ? '' : 'none';
+    tb.style.display = D.path ? '' : 'none';
     // 刚把时间轴放出来：画布尺寸和画面区都得重新量（收起时它们按「没有时间轴」算的）
     if (wasHidden && tb.style.display !== 'none'){ fitCanvas(); applyLayout(); }
   }
@@ -9900,6 +10013,10 @@ function setProject(p){
     if (PROJ.open && PROJ.path) localStorage.setItem('tl.lastProject', PROJ.path);
     if (PROJ.open && PROJ.path) sessionStorage.setItem('tn_tab_proj', PROJ.path);
   }catch(e){}
+  // 左栏列表的空状态提示要跟着项目变（「空项目」和「没项目」说法不一样）
+  renderList();
+  // 项目关了/换了：核对提示条跟着收起来（新项目的核对结果由 afterOpenCommon 给）
+  if (!PROJ.open && $('projchk')) $('projchk').style.display = 'none';
 }
 
 async function projPost(url, body){
@@ -9908,17 +10025,121 @@ async function projPost(url, body){
   return await r.json();
 }
 
+/* ================= 文件菜单：最近打开 ================= */
+/* 记录存在后端（STATE 的 __recent__ 键，随状态文件一起落盘），这里只负责画。
+   显示名一律取文件名，和标题栏 projTitle() 同一规则 —— 「重命名项目」改了文件里
+   的 name 也不会让菜单和标题栏打架。 */
+var RECENT = [];
+
+function recentDir(p){
+  const parts = String(p || '').replace(/\\/g, '/').split('/');
+  parts.pop();                                  // 去掉文件名
+  return parts.length ? (parts[parts.length - 1] || '') : '';
+}
+
+function renderRecent(list){
+  if (!Array.isArray(RECENT)) RECENT = [];
+  if (Array.isArray(list)) RECENT = list;
+  const box = $('projRecent');
+  if (!box) return;
+  box.innerHTML = '';
+  const cb = $('projRecentClear');
+  if (cb) cb.disabled = !RECENT.length;
+  if (!RECENT.length){
+    const d = document.createElement('div');
+    d.className = 'mhint';
+    d.style.padding = '2px 9px';
+    d.textContent = '（还没有打开过项目）';
+    box.appendChild(d);
+    return;
+  }
+  for (const it of RECENT){
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rec' + (it.exists === false ? ' miss' : '');
+    b.title = (it.path || '') + (it.exists === false ? '\n（文件已经不在了）' : '');
+    const nm = document.createElement('span');
+    nm.className = 'nm';
+    nm.textContent = it.name || '(未命名)';
+    const dr = document.createElement('span');
+    dr.className = 'dir';
+    dr.textContent = recentDir(it.path);
+    b.appendChild(nm); b.appendChild(dr);
+    b.onclick = () => openRecent(it);
+    box.appendChild(b);
+  }
+}
+
+async function openRecent(it){
+  mbClose();
+  if (!it || !it.path) return;
+  if (it.exists === false){
+    if (!confirm('这个项目文件已经不在了：\n' + it.path + '\n\n从「最近打开」里删掉这条记录？')) return;
+    let r;
+    try{ r = await projPost('/api/project/recent', {del: it.path}); }catch(e){ return; }
+    if (r && r.recent) renderRecent(r.recent);
+    return;
+  }
+  toast('正在打开「' + (it.name || '') + '」…', 3000);
+  let j;
+  try{ j = await projPost('/api/project/open', {path: it.path}); }
+  catch(e){ return toast('打开项目失败：' + e.message, 5000); }
+  if (j.cancelled){ if (j.error) toast(j.error, 6000); return; }
+  const nm2 = (j.project && j.project.name) || it.name || '';
+  if (!j.video){
+    return reloadWithFlash('已打开空项目「' + nm2 + '」，点「文件 → 添加视频…」放视频进来');
+  }
+  afterOpenCommon(j);
+  toast('已打开项目「' + nm2 + '」', 4000);
+}
+
+async function clearRecent(){
+  if (!RECENT.length) return;
+  if (!confirm('清空「最近打开」列表？\n\n只清这条记录，不会动任何项目文件。')) return;
+  let r;
+  try{ r = await projPost('/api/project/recent', {clear: 1}); }catch(e){ return; }
+  if (r && r.recent) renderRecent(r.recent);
+}
+if ($('projRecentClear')) $('projRecentClear').onclick = clearRecent;
+
+/* 换项目有两种情况：有视频 → 走 applyOpen 把画面 / 轨道 / 列表全装一遍；
+   空项目（还没放视频）→ 画面上还挂着上一个视频的东西，重载页面最干净。
+   重载会丢掉 toast，所以先用 sessionStorage 存一句，启动时再弹。 */
+function reloadWithFlash(msg){
+  try{ sessionStorage.setItem('tn_flash', msg || ''); }catch(e){}
+  location.reload();
+}
+
 async function projectNew(){
   mbClose();
-  toast('请在电脑上选择主视频…', 4000);
+  toast('请给新项目选一个保存位置…', 4000);
   let j;
   try{ j = await projPost('/api/project/new'); }
   catch(e){ return toast('新建失败：' + e.message, 5000); }
   if (j.cancelled){ if (j.error) toast(j.error, 6000); return; }
+  const nm = (j.project && j.project.name) || '新项目';
+  if (j.video){                              // 只有脚本传了 video 才走这条
+    afterOpenCommon(j);
+    toast(j.had_data
+      ? '已新建项目「' + nm + '」：这条视频原来有标注，新项目从空白开始（要看旧的请打开原项目）'
+      : '已新建项目「' + nm + '」', 6000);
+    return;
+  }
+  reloadWithFlash('已新建空项目「' + nm + '」，点「文件 → 添加视频…」放视频进来');
+}
+
+async function projectAddVideo(){
+  mbClose();
+  if (!PROJ.open) return toast('还没有打开项目');
+  toast('请在电脑上选择视频…', 4000);
+  let j;
+  try{ j = await projPost('/api/project/video'); }
+  catch(e){ return toast('添加视频失败：' + e.message, 5000); }
+  if (j.cancelled){ if (j.error) toast(j.error, 6000); return; }
   afterOpenCommon(j);
   toast(j.had_data
-    ? '已新建项目「' + (j.project.name || '') + '」：这条视频原来的人标 / 机标已沿用'
-    : '已新建项目「' + (j.project.name || '') + '」，按 Ctrl+S 保存成项目文件', 5000);
+    ? '已放入视频：这条视频原来有标注，本项目从空白开始（要看旧的请打开原项目）'
+    : '已放入视频', 6000);
 }
 
 async function projectOpen(){
@@ -9928,8 +10149,12 @@ async function projectOpen(){
   try{ j = await projPost('/api/project/open'); }
   catch(e){ return toast('打开项目失败：' + e.message, 5000); }
   if (j.cancelled){ if (j.error) toast(j.error, 6000); return; }
+  const nm = (j.project && j.project.name) || '';
+  if (!j.video){
+    return reloadWithFlash('已打开空项目「' + nm + '」，点「文件 → 添加视频…」放视频进来');
+  }
   afterOpenCommon(j);
-  toast('已打开项目「' + (j.project.name || '') + '」', 4000);
+  toast('已打开项目「' + nm + '」', 4000);
 }
 
 async function projectSave(as){
@@ -9942,7 +10167,7 @@ async function projectSave(as){
     if (!j.cancelled && j.error) toast(j.error, 6000);
     return;
   }
-  setProject({open: true, name: j.name, path: j.path, main: PROJ.main});
+  setProject({open: true, name: j.name, path: j.path, main: PROJ.main, recent: j.recent});
   toast('已保存项目：' + j.path, 4000);
 }
 
@@ -9956,6 +10181,65 @@ async function projectRename(){
   try{ await projPost('/api/project/rename', {name}); }catch(e){}
   setProject({open: true, name, path: PROJ.path, main: PROJ.main});
   toast('项目名改为「' + name + '」', 2500);
+}
+
+/* 收拢到项目文件夹（任务书 §7）：先出清单（文件数、体积），确认后才真搬。
+   一律由后端算清单 —— 哪些文件、多大、哪些图是别的项目也要用的（只能复制），
+   页面只负责念给用户听并把清单指纹带回去。 */
+function fmtSize(n){
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
+async function projectGather(){
+  mbClose();
+  if (!PROJ.open) return toast('还没有打开项目');
+  let j;
+  try{ j = await projPost('/api/project/gather', {}); }
+  catch(e){ return toast('拿不到收拢清单：' + e.message, 5000); }
+  if (!j.ok){
+    const L = [j.error || '不能收拢'];
+    for (const it of (j.blocked || [])) L.push('· ' + it.name + '：' + it.msg);
+    return alert(L.join('\n'));
+  }
+  if (!j.n_move && !j.n_copy){
+    return toast('这个项目的数据已经都在项目文件夹里了', 4000);
+  }
+  const L = ['把项目数据收进这个文件夹：', j.project_dir, '',
+             '搬过去 ' + j.n_move + ' 个文件（' + fmtSize(j.bytes_move) + '）'
+             + (j.n_copy ? ('，复制 ' + j.n_copy + ' 个（' + fmtSize(j.bytes_copy)
+                            + '，另一个项目也要用）') : '')
+             + (j.n_stay ? ('，留在原地 ' + j.n_stay + ' 个（别的项目还要用）') : ''),
+             ''];
+  if (j.n_copy && j.shared_n){
+    L.push('共用图是按 45 号索引判的（' + j.shared_n + ' 张）：', '  '
+           + (j.shared_from || []).join('\n  '), '');
+  }
+  for (const it of j.items){
+    if (it.action === 'already' || it.action === 'missing') continue;
+    L.push('· ' + it.name + '：' + (it.action === 'split'
+        ? ('搬 ' + it.files + ' 个、复制 ' + it.copy_files + ' 个')
+        : (it.files + ' 个文件'))
+      + ' / ' + fmtSize(Number(it.bytes || 0) + Number(it.bytes_copy || 0))
+      + (it.stay_files ? ('，原处留 ' + it.stay_files + ' 个') : ''));
+  }
+  L.push('', '用移动不用复制（§7）；动手前先把项目文件存一份进 bak/。',
+         '收拢后离线脚本要按项目文件夹里的路径读写了（页面自己不受影响）。',
+         '', '确定现在收拢吗？');
+  if (!confirm(L.join('\n'))) return;
+  let r;
+  try{ r = await projPost('/api/project/gather', {confirm: 1, plan: j.plan_hash}); }
+  catch(e){ return toast('收拢失败：' + e.message, 6000); }
+  if (!r.ok){
+    return alert('没有收拢：' + (r.error || '')
+      + ((r.fails && r.fails.length) ? ('\n' + r.fails.slice(0, 5).join('\n')) : ''));
+  }
+  const bad = (r.fails || []).length;
+  reloadWithFlash('已收拢 ' + r.moved + ' 个文件（' + fmtSize(r.bytes_moved) + '）'
+    + (r.copied ? ('，复制 ' + r.copied + ' 个') : '')
+    + (bad ? ('；' + bad + ' 个没搬成，看日志') : ''));
 }
 
 async function projectClose(){
@@ -9974,9 +10258,12 @@ async function projectClose(){
 
 $('projNewBtn').onclick = projectNew;
 $('projOpenBtn').onclick = projectOpen;
+$('projAddVideoBtn').onclick = projectAddVideo;
+if ($('emptyAddVideo')) $('emptyAddVideo').onclick = projectAddVideo;
 $('projSaveBtn').onclick = () => projectSave(false);
 $('projSaveAsBtn').onclick = () => projectSave(true);
 $('projRenameBtn').onclick = projectRename;
+if ($('projGatherBtn')) $('projGatherBtn').onclick = projectGather;
 $('projCloseBtn').onclick = projectClose;
 
 /* Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S */
@@ -10144,26 +10431,35 @@ window.addEventListener('resize', fitCanvas);
 new ResizeObserver(fitCanvas).observe(cv);
 fitCanvas();
 (async () => {
+  // 上一页把提示存进 sessionStorage（换项目要重载，toast 保不住）
+  let flash = '';
+  try{
+    flash = sessionStorage.getItem('tn_flash') || '';
+    sessionStorage.removeItem('tn_flash');
+  }catch(e){}
+  if (flash) setTimeout(() => toast(flash, 7000), 600);
   try{
     // 每个标签页记住自己打开的项目（sessionStorage 按标签页隔离），
     // 这样两个网页各自刷新都不会被另一个网页「最后打开的项目」顶掉。
-    let tabPath = '', tabProj = '';
+    // （tn_tab_path：这个标签页上次开的视频 —— 方案二之后不再拿它去「直接打开视频」，
+    //   打开现场一律走项目文件；键还留着，由 applyOpen 记录，方便排查。）
+    let tabProj = '';
     try{
-      tabPath = sessionStorage.getItem('tn_tab_path') || '';
       tabProj = sessionStorage.getItem('tn_tab_proj') || '';
     }catch(e){}
     const p = await (await fetch('/api/project')).json();
-    // 老后端（还没重启的进程）没有 /api/project：退回老办法，先把上次的视频打开，
-    // 免得刷新一下变成「未打开项目」又点不了「打开视频」（那个按钮已经去掉了）
+    // 先把「最近打开」填上：不管下面走哪条路（有项目 / 没项目 / 老后端），文件菜单都是可用的
+    if (p && p.recent) renderRecent(p.recent);
+    // 老后端（还没重启的进程）没有 /api/project：不再退回「直接打开视频」——
+    // 视频只能在项目里打开（方案二），这里只提示重启，别造出「项目关着、视频开着」
     if (!p || !('open' in p)){
-      const s = await (await fetch('/api/state')).json();
-      const want0 = tabPath || (s.open && s.path ? s.path : (s.last || ''));
-      if (want0){
-        const info = await (await fetch('/api/open', {method:'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({path: want0})})).json();
-        if (!info.cancelled){ applyOpen(info); setProject(null); }
-      } else setProject(null);
+      setProject(null);
+      toast('后端还是旧版本，视频只能在项目里打开；请重启服务后再用', 8000);
+      return;
+    }
+    if (p && p.open && !p.main){
+      // 空项目（还没放视频）：没有现场可装，只把项目名挂上，画布中央提示「添加视频」
+      setProject(p);
       return;
     }
     if (p && p.open && p.main){
