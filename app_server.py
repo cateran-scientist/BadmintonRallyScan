@@ -790,6 +790,223 @@ def load_state():
         return {}
 
 
+# app_state 是按「视频绝对路径」分键的：视频一删 / 一挪，那个键就成了孤儿。
+# 这些字段里只要有一个非空，就说明这个键下有人工（或机标）的成果。
+# ★ `tracks` 不算：它只记「这个视频怎么打开」（路径 / offset），不是标过什么；
+#   放进「算空」这一侧，删掉视频后剩下的空壳才能清掉（项目文件里有真正的 tracks）。
+_MARK_FIELDS = ('manual', 'hits', 'landings', 'events', 'man_events', 'neg_hits',
+                'hits_audible', 'vhit_manual', 'shoe_cont', 'shoe_burst', 'footstep',
+                'auto_lands', 'auto_shoe_cont', 'auto_shoe_burst', 'auto_footstep',
+                'auto', 'auto_final', 'auto_hits', 'coverage', 'coverage_motion',
+                'coverage_seg', 'idlabel')
+
+# ★★ 2026-12-10 用户拍板「数据只有一个主人」：已经归属某个项目的视频，标注只在项目文件里，
+# app_state 不再同步存一份。落盘时把这些字段从「当前项目主视频」那条里剥掉，只留会话信息
+# （path / time / viewStart / viewSpan / tracks / ui / updated / _timebase）。
+# 动机：12-09 那次「人标看着全没了」就是两份副本打架 —— 一份旧一份新，谁也说不清谁是真的。
+# 代价（用户已知并同意）：不开项目、直接把 annot.mp4 拖进页面，标注是空的；要看标注请打开项目。
+_PROJ_STRIP = _MARK_FIELDS + ('court', 'auto_final_stamp', 'detectedUntil')
+
+# 「哪个视频归属哪个项目文件」的登记表（STATE 的特殊键，随 app_state 落盘）。
+# 关掉项目后也要记得 —— 否则在页面上直接打开 annot.mp4，标注副本又会写回来。
+OWNERS_KEY = '__owners__'
+
+
+def owner_register(main, proj_path):
+    """记下「这个视频归属哪个项目文件」（落盘时据此不存标注副本）。"""
+    if not main or not proj_path:
+        return
+    try:
+        k = os.path.normcase(os.path.abspath(main))
+        pj = os.path.abspath(proj_path)
+    except (OSError, ValueError):
+        return
+    with STATE_LOCK:
+        m = STATE.get(OWNERS_KEY)
+        if not isinstance(m, dict):
+            m = {}
+            STATE[OWNERS_KEY] = m
+        if m.get(k) != pj:
+            m[k] = pj
+
+
+def owner_of(path):
+    """这条视频归属的项目文件；没登记过返回 ''。"""
+    if not path:
+        return ''
+    try:
+        k = os.path.normcase(os.path.abspath(path))
+    except (OSError, ValueError):
+        return ''
+    with STATE_LOCK:
+        m = STATE.get(OWNERS_KEY)
+        if isinstance(m, dict):
+            v = m.get(k)
+            if v:
+                return str(v)
+            # 兼容：早期写进去的键没归一化（大小写 / 斜杠写法不同），逐个比一次
+            for kk, vv in m.items():
+                try:
+                    if os.path.normcase(os.path.abspath(kk)) == k:
+                        return str(vv)
+                except (OSError, ValueError):
+                    continue
+        # ★ 兜底：owners 只由「打开项目 / 保存项目」写，重启后还没开过项目时是空的
+        #   （12-10 13:4x 实际就是这个状态）。这时退一步查最近项目列表 __recent__
+        #   —— 它也是 app_state 的一部分，里面记着每个项目的主视频。
+        #   只认项目文件还在的条目；取最近用过的那条。
+        rec = [r for r in (STATE.get('__recent__') or []) if isinstance(r, dict)]
+    best, best_key = '', None
+    for it in rec:
+        try:
+            if os.path.normcase(os.path.abspath(it.get('main') or '')) != k:
+                continue
+        except (OSError, ValueError):
+            continue
+        ap = str(it.get('path') or '')
+        if not ap or not os.path.isfile(ap):
+            continue                # 项目文件已经不在了：这条视频没有主人，别拦着
+        # 可写的项目优先：同一条视频可能还被一个「只读副本」指着（45 号现场），
+        # 提示语得报用户真正能改的那个项目文件。
+        key = (0 if project_readonly(ap) else 1, float(it.get('at') or 0))
+        if best_key is None or key > best_key:
+            best, best_key = ap, key
+    return best
+
+
+def _proj_key_set():
+    """落盘时要剥掉标注的视频路径集合：当前项目主视频 + 已登记的归属视频。
+
+    ★ 2026-12-10 用户逐条否掉了上一版的所有例外，口径是「没有例外」：
+      - 「还没归属项目的视频」不存在 —— 视频只能加进项目；
+      - 「还没另存为的新项目」不存在 —— 必须先建项目文件才能开始工作；
+      - 只读项目 ⇒ 当场告诉用户不能写、不会存（`_readonly_blocks`），不往 app_state 兜底；
+      - 项目文件被删 / 挪走 ⇒ 保存时照原路径写盘，写失败当场提示（不兜底）。
+    不兜底的理由：双写正是 12-09「人标看着全没了」的病根 —— 两份副本，谁也说不清谁是真的。
+    """
+    keys = set()
+    with PROJ_LOCK:
+        main = PROJECT['main']
+    if main:
+        try:
+            keys.add(os.path.normcase(os.path.abspath(main)))
+        except (OSError, ValueError):
+            pass
+    with STATE_LOCK:
+        m = STATE.get(OWNERS_KEY)
+        pairs = list(m.keys()) if isinstance(m, dict) else []
+    for k in pairs:
+        try:
+            keys.add(os.path.normcase(os.path.abspath(k)))
+        except (OSError, ValueError):
+            keys.add(k)
+    return keys
+
+
+# 请求里带了这些字段，就是在「写标注」——只读 / 归属别处时都要当场说清楚，不能悄悄吞掉。
+_ANNOT_KEYS = ('manual', 'hits', 'neg_hits', 'landings', 'hits_audible', 'man_events',
+               'shoe_cont', 'shoe_burst', 'footstep', 'vhit_manual', 'court', 'tracks')
+
+
+def _owned_elsewhere(path):
+    """这条视频归属某个项目文件，可现在开的不是它 ⇒ 改动没地方落盘。
+
+    用户口径：不存在「无项目的视频」（视频只能在项目里），所以正常走不到这儿；
+    真撞上了也不许偷偷写 app_state，直接告诉用户先打开那个项目。
+    """
+    if not path or project_owns(path):
+        return ''
+    return owner_of(path)
+
+
+def _readonly_blocks(path, b):
+    """只读项目要写标注 ⇒ 返回提示语（用户口径：明确提示不能写，改动不会存）。"""
+    if not project_owns(path):
+        return ''
+    with PROJ_LOCK:
+        ro = bool(PROJECT['readonly'])
+    if ro and any(k in b for k in _ANNOT_KEYS):
+        return '这是只读项目：不能写，改动不会保存（项目文件带只读属性）'
+    return ''
+
+
+def _disk_view(state, proj_keys):
+    """写盘视图：项目主视频那条只留会话字段。
+
+    `proj_keys` 是 normcase 过的路径集合；空集表示没有项目（照原样落盘）。
+    返回浅拷贝，不动内存里的 STATE —— 页面还在用那份完整数据。
+    """
+    if not proj_keys or not isinstance(state, dict):
+        return state
+    out = dict(state)
+    for k, v in state.items():
+        if str(k).startswith('__') or not isinstance(v, dict):
+            continue
+        try:
+            if os.path.normcase(os.path.abspath(k)) not in proj_keys:
+                continue
+        except (OSError, ValueError):
+            continue
+        out[k] = {f: x for f, x in v.items() if f not in _PROJ_STRIP}
+    return out
+
+
+def prune_empty_dead_states(state):
+    """删掉「视频文件已经不在了、而且一条标注都没有」的键，返回被删的键。
+
+    ★ 只清空壳：有半点标注就留着 —— 视频可能只是暂时没挂上（移动盘 / 网络盘）。
+    2026-12-10 用户删掉几个试拍视频后，这类死键会积在 app_state.json 里。
+    """
+    dead = []
+    for k in list(state.keys()):
+        if str(k).startswith('__') or not isinstance(state[k], dict):
+            continue
+        try:
+            if os.path.exists(k):
+                continue
+        except (OSError, ValueError):
+            continue
+        v = state[k]
+        if any(v.get(f) for f in _MARK_FIELDS):
+            continue
+        dead.append(k)
+    for k in dead:
+        state.pop(k, None)
+    return dead
+
+
+# ---------------- 一次性删除名单 ----------------
+# `_exp/state_drop.txt`：一行一个「视频文件名结尾」（`#` 开头是注释）。启动时按它删 state 键，
+# 删完把名单删掉，不会重复执行。
+# ★ 为什么不能光改磁盘：状态在进程内存里，改完磁盘进程下一次保存又写回来了 ——
+#   只有「启动时、还没开始服务」这一刻能真正删掉。视频已经删了、只剩机标的键就靠这个清。
+STATE_DROP_FILE = os.path.join(ROOT, '_exp', 'state_drop.txt')
+
+
+def apply_state_drop(state):
+    """按一次性名单删 state 键，返回被删的键。"""
+    try:
+        with open(STATE_DROP_FILE, encoding='utf-8') as f:
+            pats = [x.strip() for x in f if x.strip() and not x.strip().startswith('#')]
+    except OSError:
+        return []
+    if not pats:
+        return []
+    dead = []
+    for k in list(state.keys()):
+        if str(k).startswith('__') or not isinstance(state[k], dict):
+            continue
+        low = str(k).lower()
+        if any(low.endswith(p.lower()) for p in pats):
+            dead.append(k)
+            state.pop(k, None)
+    try:
+        os.remove(STATE_DROP_FILE)
+    except OSError:
+        pass
+    return dead
+
+
 BACKUP_LOCK = threading.Lock()
 BACKUP_EVERY = 300.0          # 最多每 5 分钟留一份历史快照
 BACKUP_KEEP = 60              # 约 5 小时
@@ -866,9 +1083,12 @@ def audible_drop_blocked(cur, new, force=False):
 
 def save_state():
     backup_state_file()
+    # 先算「哪些视频归属项目」（不嵌套 PROJ_LOCK 与 STATE_LOCK，避免锁序问题）
+    _pk = _proj_key_set()
     with SAVE_LOCK:
         with STATE_LOCK:
-            data = json.dumps(STATE, ensure_ascii=False, default=float)
+            # ★ 归属项目的视频：标注不落 app_state（项目文件是唯一主人），见 _PROJ_STRIP
+            data = json.dumps(_disk_view(STATE, _pk), ensure_ascii=False, default=float)
         tmp = STATE_FILE + '.tmp'
         for _ in range(6):
             try:
@@ -882,6 +1102,21 @@ def save_state():
 
 def key_of(path):
     return os.path.normcase(os.path.abspath(path))
+
+
+def flush_state(path=''):
+    """落盘状态，并且「这条视频就是当前项目主视频」时把项目文件一起写。
+
+    机标作业（rally_stream）用它。原因：归属项目的视频，标注在写 app_state 时会被剥掉
+    （§46「数据只有一个主人」），机标结果只落 STATE 就等于没落盘 —— 项目文件里还是旧的。
+    ★ 不能把这一步塞进 save_state() 本身：打开项目时 project_apply 会 save_state，
+      那时核对结果（frozen）还没填，提前写项目文件会把「对不上」的坏记录自动盖掉（§5）。
+    """
+    save_state()
+    if path and project_owns(path):
+        ok, _dest, err = project_write()
+        if not ok:
+            glog('[项目] 机标结果没能写进项目文件：%s' % err)
 
 
 # ---------------- 时间基（2026-12-08 统一为「时间轴时间」） ----------------
@@ -4155,14 +4390,31 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 具体 API ----
     def api_open(self, b):
-        """老接口：直接打开一条视频（「文件 → 新建项目」内部也走这里）。"""
+        """老接口：直接打开一条视频（只剩脚本和「项目已开」的内部恢复在用）。
+
+        ★ 2026-12-10 用户定方案二：视频只能在项目里打开 —— 已经归属某个项目的
+        视频，这里一律拒绝并让他去开那个项目，绝不装出「项目关着、视频开着」
+        的孤儿状态（那种状态一改就 409，等于先弄坏再骂人）。
+        当前项目自己的主视频不受影响（project_owns 为真，走不到下面的拒绝）。
+        """
         path = b.get('path')
         err = ''
         if not path:
             path, err = self.ask_video()
         if not path or not os.path.isfile(path):
             return self._json({'cancelled': True, 'error': err})
-        return self._json(self._open_video(os.path.abspath(path)))
+        path = os.path.abspath(path)
+        # ★ 方案二（彻底版）：视频只能在项目里打开。这里不看归属登记表灵不灵，
+        #   只看「当前开着的项目是不是它」—— 不是就直接拒绝。登记表只用来把
+        #   提示语说得好听一点（能报出项目名）。页面上已经没有「打开视频」入口，
+        #   这条路的合法用途只剩「项目已开、把现场装回来」。
+        if not project_owns(path):
+            _ow = owner_of(path)
+            hint = ('项目「%s」' % recent_stem(_ow)) if _ow else '它所属的项目'
+            return self._json({'cancelled': True,
+                'error': '视频只能在项目里打开：请用「文件 → 打开项目」打开%s' % hint,
+                'owner': _ow})
+        return self._json(self._open_video(path))
 
     def _open_video(self, path, seed=True):
         """把视频装进来并返回整份状态（api_open / 项目新建 / 项目打开共用）。
@@ -4181,7 +4433,7 @@ class Handler(BaseHTTPRequestHandler):
         save_state()
         info = probe(path)
         st = get_state(path)
-        if seed and not project_owns(path) and \
+        if seed and not project_owns(path) and not owner_of(path) and \
                 os.path.normcase(path) == os.path.normcase(os.path.join(ROOT, 'annot.mp4')):
             bootstrap_annot(path)
             st = get_state(path)
@@ -4216,6 +4468,8 @@ class Handler(BaseHTTPRequestHandler):
         return dict(cancelled=False, path=path, name=os.path.basename(path),
                     token=tok, video=info, playable=playable(info), state=state_out,
                     gaps=gi['gaps'], covered=gi['covered'],
+                    # 归属某个项目时：标注只在项目文件里，app_state 这条是空的（§46）
+                    owner=owner_of(path),
                     proxyToken=proxy_token, project=project_info())
 
     def ask_video(self, title='选择羽毛球视频'):
@@ -5030,6 +5284,15 @@ class Handler(BaseHTTPRequestHandler):
         path = self._b_path(b)
         if not path:
             return self._json({'ok': False})
+        # 归属别的项目 / 只读项目要写标注：当场说清楚（不往 app_state 兜底，见 §46）
+        _ow = _owned_elsewhere(path)
+        if _ow and any(k in b for k in _ANNOT_KEYS):
+            return self._json({'ok': False,
+                'error': '这个视频属于项目「%s」，请先打开那个项目再改（标注只存在项目文件里）'
+                         % recent_stem(_ow)}, 409)
+        _ro = _readonly_blocks(path, b)
+        if _ro:
+            return self._json({'ok': False, 'error': _ro}, 403)
         st = get_state(path)
         if 'manual' in b and manual_drop_blocked(st['manual'], b['manual'], b.get('force')):
             return self._json({
@@ -5096,7 +5359,12 @@ class Handler(BaseHTTPRequestHandler):
                     PROJECT['ui'] = b['ui']
         if project_owns(path):
             # 带 ui 的请求（用户刚动过开关）立刻落盘；只有播放头的请求按 1 s 节流
-            project_write(force=('ui' in b))
+            ok, _dest, werr = project_write(force=('ui' in b))
+            # ★ 写不进去就当场说，不再往 app_state 兜底（用户口径）。播放头 / 开关这类
+            #   会话信息写失败不值得每 3 秒弹一次，所以只在「真写标注」时报错。
+            if not ok and any(k in b for k in _ANNOT_KEYS):
+                return self._json({'ok': False, 'error':
+                    '改动只存在内存里，没能写进项目文件：%s' % werr}, 409)
         return self._json({'ok': True})
 
     def api_detect_start(self, b):
@@ -5273,6 +5541,17 @@ class Handler(BaseHTTPRequestHandler):
         path = self._b_path(b or {})
         if not path:
             return self._json({'error': '没有打开视频'}, 400)
+        # 「清除」也是写标注：归属别的项目 / 只读项目时当场说清楚（不往 app_state 兜底）
+        _ow = _owned_elsewhere(path)
+        if _ow:
+            return self._json({'ok': False,
+                'error': '这个视频属于项目「%s」，请先打开那个项目再改'
+                         % recent_stem(_ow)}, 409)
+        with PROJ_LOCK:
+            _ro = bool(PROJECT['readonly'])
+        if _ro and project_owns(path):
+            return self._json({'ok': False,
+                'error': '这是只读项目：不能写，改动不会保存（项目文件带只读属性）'}, 403)
         # 检测线程退出时会做一次 final publish；等它写完再清，避免刚清完又被写回
         job = job_of(path)
         if job and not job._finished:
@@ -5311,7 +5590,8 @@ class Handler(BaseHTTPRequestHandler):
             st['coverage_motion'] = []  # 画面运动量账本
             st['coverage_seg'] = []     # 回合段账本
             st['updated'] = time.strftime('%Y-%m-%d %H:%M:%S')
-        save_state()
+        # 机标结果是项目数据：只落 app_state 的话，归属项目的视频那份会被剥掉（§46）
+        flush_state(path)
         return self._json({'ok': True, 'path': path,
                            'vhit_backup': vbak, 'ground_backup': gbak,
                            'signal_backup': sbak,
@@ -5322,6 +5602,15 @@ class Handler(BaseHTTPRequestHandler):
         path = self._b_path(b)
         if not path:
             return self._json({'error': 'no video'}, 400)
+        # 归属别的项目 / 只读项目：标注写不进去，当场说清楚（不往 app_state 兜底，见 §46）
+        _ow = _owned_elsewhere(path)
+        if _ow:
+            return self._json({'ok': False,
+                'error': '这个视频属于项目「%s」，请先打开那个项目再改（标注只存在项目文件里）'
+                         % recent_stem(_ow)}, 409)
+        _ro = _readonly_blocks(path, b)
+        if _ro:
+            return self._json({'ok': False, 'error': _ro}, 403)
         st = get_state(path)
         # 「豁免骤降保护」按类别给：清空球落只豁免球落，不会连带把别的类别写回去。
         # 老前端只发 force=true（整体豁免），保持兼容。
@@ -5387,11 +5676,14 @@ class Handler(BaseHTTPRequestHandler):
             if 'vhit_manual' in b:
                 st['vhit_manual'] = sorted(round(float(x), 2) for x in b['vhit_manual'])
         save_state()
-        if project_owns(path):
-            project_write()      # 人标改动立刻落到项目文件（内部节流 1 s）
-        return self._json({'ok': True, 'count': len(st['manual']), 'hits': len(st['hits']),
-                           'neg_hits': len(st['neg_hits']), 'landings': len(st['landings']),
-                           'hits_audible': len(st.get('hits_audible') or [])})
+        _ok, _dest, werr = project_write() if project_owns(path) else (True, '', '')
+        out = {'ok': bool(_ok), 'count': len(st['manual']), 'hits': len(st['hits']),
+               'neg_hits': len(st['neg_hits']), 'landings': len(st['landings']),
+               'hits_audible': len(st.get('hits_audible') or [])}
+        if not _ok:
+            # 用户口径：写不进项目文件就直接提示，不悄悄转存 app_state
+            out['error'] = '改动只存在内存里，没能写进项目文件：%s' % werr
+        return self._json(out, 200 if _ok else 409)
 
     def api_export_manual(self, q=None):
         path = self._q_path(q)
@@ -6045,6 +6337,14 @@ def main():
         elif a.startswith('--state='):
             STATE_FILE = os.path.abspath(a.split('=', 1)[1])
     STATE = load_state()
+    for _k in prune_empty_dead_states(STATE):
+        print('状态清理：%s（视频不在了、也没有任何标注）' % _k)
+    if force_port is None:      # 一次性名单只在真实实例上跑，测试端口别把名单吃掉
+        _drop = apply_state_drop(STATE)
+        for _k in _drop:
+            print('状态清理（一次性名单）：%s' % _k)
+        if _drop:
+            save_state()        # 立刻落盘，别等下一次请求
     project_restore_on_start()          # 上次开着项目：把项目文件装回来
     no_fw = '--no-fw' in sys.argv
     # 只在跑默认端口时才「检测到已运行就打开浏览器」；支线/测试端口必须独立启动

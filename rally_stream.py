@@ -1714,7 +1714,8 @@ class DetectJob(threading.Thread):
                 if time.time() - last_save > 10:
                     try:
                         import app_server
-                        app_server.save_state()
+                        # 机标结果要同时落项目文件：归属项目的视频在 app_state 里已被剥掉（§46）
+                        app_server.flush_state(self.path)
                         # 顺手把信号轨道也落一次盘：作业被换掉时，
                         # 前端要靠这份缓存把上一段的曲线接回去
                         app_server.merge_signal_track(self.path, self.display_hits,
@@ -1731,7 +1732,7 @@ class DetectJob(threading.Thread):
             self._recalc(final=True)
             self.in_rally = False
             import app_server
-            app_server.save_state()
+            app_server.flush_state(self.path)
         except Exception as e:
             self.error = str(e)[:300]
         finally:

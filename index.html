@@ -808,6 +808,26 @@ function toast(msg, ms = 2200){
   const t = $('toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(t._tm); t._tm = setTimeout(() => t.style.display = 'none', ms);
 }
+/* 同一句话 8 秒内只弹一次：只读项目里连着点几下，不该刷一屏提示 */
+let _onceMsg = '', _onceAt = 0;
+function toastOnce(msg, ms){
+  const now = Date.now();
+  if (msg === _onceMsg && now - _onceAt < 8000) return;
+  _onceMsg = msg; _onceAt = now;
+  toast(msg, ms || 5000);
+}
+/* 保存请求的统一回执处理：服务端说「没写进项目文件 / 只读 / 归属别的项目」就弹出来，
+   不再像以前那样 catch(()=>{}) 悄悄吞掉（用户口径：失败直接提示）。*/
+function saveThen(r){
+  if (!r || !r.json) return;
+  r.json().then(j => { if (j && j.error) toastOnce(j.error, 7000); }).catch(() => {});
+}
+/* 只读项目：一个字节都不写。所有会写标注的入口在这里统一拦一下并说清楚。 */
+function readonlyBlocked(what){
+  if (!PROJ.readonly) return false;
+  toastOnce('只读项目：' + (what || '改动') + '不会保存（项目文件带只读属性）', 5000);
+  return true;
+}
 const pad = n => String(n).padStart(2, '0');
 function fmt(t, hours){
   if (!isFinite(t) || t < 0) t = 0;
@@ -4565,12 +4585,14 @@ function courtInfoText(){
 }
 function postCourtState(data){
   if (!D.path) return;
+  if (readonlyBlocked('场地标定')) return;
   /* `court` 是老字段：机标 / 脚点只认这一条单应，恒取主轨**最早**那条标定（courts 按 t 升序）。
      主轨其余标定只进 tracks，给裁剪 / 显示用，不参与机标。 */
   const mc = (D.tracks[0] && D.tracks[0].courts[0]) ? D.tracks[0].courts[0].court : data;
   // 一次请求同时写 court（老字段，机标/脚点只认它）和 tracks，避免两次请求互相盖回
   fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({path: D.path, court: mc, tracks: tracksPayload()})}).catch(() => {});
+    body: JSON.stringify({path: D.path, court: mc, tracks: tracksPayload()})})
+    .then(saveThen).catch(() => {});
 }
 function saveCourtSoon(){
   clearTimeout(courtSaveT);
@@ -5516,7 +5538,8 @@ function saveManual(forceKeys){
                            man_events: D.manEvents,
                            shoe_cont: D.shoeC, shoe_burst: D.shoeB, footstep: D.foot,
                            vhit_manual: D.vhits,
-                           force_keys: forceKeys || []})}).catch(() => {});
+                           force_keys: forceKeys || []})})
+    .then(saveThen).catch(() => {});
 }
 
 /* ---------- 标记击球 ---------- */
@@ -7401,7 +7424,8 @@ function saveTracksSoon(delay){
   trSaveT = setTimeout(() => {
     if (!D.path) return;
     fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({path: D.path, tracks: tracksPayload()})}).catch(() => {});
+      body: JSON.stringify({path: D.path, tracks: tracksPayload()})})
+      .then(saveThen).catch(() => {});
   }, delay == null ? 400 : delay);
 }
 function syncTrackEls(){
@@ -9988,7 +10012,7 @@ function setProject(p){
   let hint;
   if (!PROJ.open) hint = '还没有打开项目';
   else if (!PROJ.path) hint = '还没保存过 —— 按 Ctrl+S 存成 .tnproj.json';
-  else hint = PROJ.path;
+  else hint = PROJ.path + (PROJ.readonly ? '（只读项目：不写一个字节）' : '');
   $('projFileHint').textContent = hint;
   $('projFileHint').title = PROJ.path || '';
   for (const id of ['projSaveBtn', 'projSaveAsBtn', 'projRenameBtn', 'projGatherBtn',
@@ -10464,14 +10488,16 @@ fitCanvas();
     }
     if (p && p.open && p.main){
       // 服务端已经有项目在开着（刷新页面 / 另一个标签页开的）：把现场装回来。
-      // 有项目文件就以文件为准（它才是唯一真相）；还没保存过的项目退回按主视频取状态。
-      let info = {cancelled: true};
+      // ★ 方案二：项目文件读不出来就直接报错，不再按主视频硬装 ——
+      //   否则就成了「视频开着、项目关着」，一改就 409。
+      let info = {cancelled: true, error: ''};
       if (p.path){
         info = await (await fetch('/api/project/open', {method:'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({path: p.path})})).json();
-      }
-      if (info.cancelled){
+      } else {
+        // 还没保存过盘的项目（只有脚本建路径为空时才会这样）：项目本身在服务端开着，
+        // 主视频就是它自己 —— 装画面不会产生孤儿状态（服务端按归属放行）。
         info = await (await fetch('/api/open', {method:'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({path: p.main})})).json();
