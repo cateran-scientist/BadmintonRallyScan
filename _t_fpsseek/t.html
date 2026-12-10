@@ -1,0 +1,111 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>fps seek test</title>
+<style>video{width:640px;background:#000}</style></head>
+<body>
+<video id="v" muted playsinline preload="auto" crossorigin="anonymous"></video>
+<script>
+/* 复刻 index.html 的 1fps 逐帧推进：setInterval(1000) + round(t*fps) 推一帧。
+   画面是否真的变了，用 canvas 8x8 块均值指纹判断（肉眼看到的就是它）。 */
+const q = new URLSearchParams(location.search);
+const FPS = +(q.get('fps') || 30);          // 页面认作多少帧/秒
+const T0 = +(q.get('t0') || 10);
+const N = +(q.get('n') || 12);              // 观察多少次 tick
+const mode = q.get('mode') || 'timer';      // timer = 现在的写法；queue = 等上一次 seek 画完再推
+const NUDGE = +(q.get('nudge') || 0);       // 越过帧边界一点点（秒）
+const PERIOD = +(q.get('period') || 1000);
+const v = document.getElementById('v');
+
+const cv = document.createElement('canvas'); cv.width = 96; cv.height = 54;
+const cx = cv.getContext('2d', { willReadFrequently: true });
+function sig(){
+  try { cx.drawImage(v, 0, 0, cv.width, cv.height); } catch (e) { return 'err'; }
+  const d = cx.getImageData(0, 0, cv.width, cv.height).data;
+  let out = '';
+  for (let by = 0; by < 8; by++) for (let bx = 0; bx < 8; bx++) {
+    let s = 0, n = 0;
+    for (let y = by * 6; y < by * 6 + 6; y++) for (let x = bx * 12; x < bx * 12 + 12; x++) {
+      const i = (y * cv.width + x) * 4; s += d[i] + d[i + 1] + d[i + 2]; n++;
+    }
+    out += Math.round(s / n / 8).toString(36);
+  }
+  return out;
+}
+
+const samples = [];     // {wall, t, sig, changed}
+const ticks = [];       // {wall, before, asked, fpi}
+const t0wall = performance.now();
+window.__done = false; window.__res = null;
+
+function waitSeek(){
+  return new Promise(r => {
+    let fin = false;
+    const on = () => { if (fin) return; fin = true; v.removeEventListener('seeked', on); r(true); };
+    v.addEventListener('seeked', on);
+    setTimeout(() => { if (!fin){ fin = true; v.removeEventListener('seeked', on); r(false); } }, 2000);
+  });
+}
+
+/* 每 250 ms 拍一张画面指纹：判断「画面真的换了」的时刻 */
+let sampler = null, lastSig = null, lastChange = null;
+function startSample(){
+  sampler = setInterval(() => {
+    const s = sig();
+    const changed = s !== lastSig;
+    if (changed) lastChange = +(performance.now() - t0wall).toFixed(0);
+    lastSig = s;
+    samples.push({ wall: +(performance.now() - t0wall).toFixed(0),
+                   t: +v.currentTime.toFixed(4), sig: s, changed });
+  }, 250);
+}
+
+(async () => {
+  v.src = '/v.mp4';
+  await new Promise(r => v.addEventListener('loadeddata', r, { once: true }));
+  v.currentTime = T0; await waitSeek();
+  await new Promise(r => setTimeout(r, 600));
+  startSample();
+  await new Promise(r => setTimeout(r, 500));
+
+  let k = 0;
+  if (mode === 'timer'){
+    const iv = setInterval(async () => {
+      const wall = +(performance.now() - t0wall).toFixed(0);
+      const before = v.currentTime;
+      const f = Math.round(before * FPS);
+      const next = (f + 1) / FPS + NUDGE;
+      v.currentTime = next;
+      ticks.push({ wall, before: +before.toFixed(4), asked: +next.toFixed(4), fpi: f,
+                   t0: +(performance.now() - t0wall).toFixed(0) });
+      if (++k >= N){ clearInterval(iv); finish(); }
+    }, PERIOD);
+  } else {
+    // queue：推一帧 → 等 seeked → 再等 1 s → 再推
+    const step = async () => {
+      const wall = +(performance.now() - t0wall).toFixed(0);
+      const before = v.currentTime;
+      const f = Math.round(before * FPS);
+      const next = (f + 1) / FPS + NUDGE;
+      v.currentTime = next;
+      const ok = await waitSeek();
+      ticks.push({ wall, before: +before.toFixed(4), asked: +next.toFixed(4), fpi: f,
+                   seeked: ok, settled: +(performance.now() - t0wall).toFixed(0) });
+      if (++k >= N) return finish();
+      setTimeout(step, PERIOD);
+    };
+    step();
+  }
+
+  async function finish(){
+    await new Promise(r => setTimeout(r, 1200));
+    clearInterval(sampler);
+    // 只看 tick 之后的稳定画面：按「change 事件之间间隔」统计
+    const changes = samples.filter(s => s.changed).map(s => s.wall);
+    const gaps = [];
+    for (let i = 1; i < changes.length; i++) gaps.push(changes[i] - changes[i - 1]);
+    window.__res = { fps: FPS, mode, ticks, changes, gaps, samples: samples.slice(0, 400) };
+    window.__done = true;
+    document.title = 'done';
+  }
+})();
+</script>
+</body></html>

@@ -1,0 +1,42 @@
+# 造第二份隔离现场（8873）：给前端点垃圾桶的测试用；参数 = 项目文件 / 状态文件
+import json, os, sys
+
+A = os.path.abspath('clip10m.mp4')
+Bv = os.path.abspath('pilot3min.mp4')
+proj_path = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '_t_proj_trm3.tnproj.json')
+state_path = sys.argv[2] if len(sys.argv) > 2 else '_t_state_trm3.json'
+
+tracks = [
+    dict(path=A, name='clip10m.mp4', offset=5.0, on=True, muted=False, aud=True,
+         dur=600.611, w=1280, h=720, courts=[]),
+    dict(path=Bv, name='pilot3min.mp4', offset=7.0, on=True, muted=True, aud=True,
+         dur=183.0, w=1920, h=1080, courts=[]),
+]
+annot = {
+    'time': 42.5, 'viewStart': 3.0, 'viewSpan': 120.0,
+    'manual': [[10.0, 20.0], [30.0, 40.0]],
+    'hits': [12.0, 35.0],
+    'neg_hits': [15.0], 'hits_audible': [12.5], 'landings': [18.0],
+    'man_events': [{'t': 11.0, 'type': 'serve'}],
+    'shoe_cont': [13.0], 'shoe_burst': [13.5], 'footstep': [14.0],
+    'vhit_manual': [12.3],
+    'auto': [{'start': 8.0, 'end': 21.0, 'duration': 13.0}],
+    'auto_hits': [[12.1, 0.91], [35.2, 0.77]],
+    'auto_lands': [17.8],
+    'auto_shoe_cont': [], 'auto_shoe_burst': [], 'auto_footstep': [],
+    'detectedUntil': 120.0,
+    'coverage': [[0.0, 120.0]],
+    'coverage_motion': [[0.0, 120.0]],
+    'coverage_seg': [[0.0, 120.0]],
+    'court': None,
+}
+proj = {'format': 'tracknet-project', 'version': 2, 'timebase': 'timeline',
+        'name': 'TRM UI 测试', 'created': '2026-12-08 19:40:00',
+        'updated': '2026-12-08 19:40:00', 'main': A,
+        'tracks': tracks, 'ui': {'rate': 1}, 'annot': annot}
+with open(proj_path, 'w', encoding='utf-8') as f:
+    json.dump(proj, f, ensure_ascii=False, indent=1)
+with open(state_path, 'w', encoding='utf-8') as f:
+    json.dump({'__project__': {'path': proj_path, 'name': proj['name'], 'main': A},
+               '__last__': A}, f, ensure_ascii=False, indent=1)
+print('wrote', proj_path, state_path)
