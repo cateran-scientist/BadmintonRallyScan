@@ -16,25 +16,42 @@ import openvino as ov
 
 import rally_stream as rs
 import app_server as A
+import pose_stage as PS
 
 ROOT = Path(__file__).resolve().parent
 VIDEO = str(ROOT / 'annot.mp4')
 T0, T1 = 0.0, 170.0
 FPS = 30
-W, H = 640, 360
-VID_W, VID_H = 1920, 1080
-PERSON_CONF = 0.12
-FAR_H = 0.30 * H          # 单应失败时的兜底：框高小于 108px 视为远区
-IOU_NMS = 0.5
-CROP_EXPAND = 1.25        # 人体框外扩倍数；MMPose/常见 top-down 流程默认 1.25
 
-VARIANTS = ['ylp640_320', 'ylp640_256']
-TITLES = {
-    'ylp640_half320': 'YLP640+0.5*YLP320',
-    'ylp640_320': 'YLP640+YLP320',
-    'ylp640_256': 'YLP640+YLP256',
-    'ylp640_mpp256': 'YLP640+MPP256',
-}
+# ★ 2026-12-10：第二步的实现（模型封装 / 裁图 / 精修 / 骨架去重 / 脚点）已抽到
+#   pose_stage.py，离线实验与生产机标扫描共用同一份，避免去重门槛与脚点口径分叉。
+#   下面这些名字是「对外契约」：四十多个 _t_*.py 分析脚本按 P.xxx 调用，必须原样保留。
+W, H = PS.W, PS.H
+VID_W, VID_H = PS.VID_W, PS.VID_H
+PERSON_CONF = PS.PERSON_CONF
+IOU_NMS = PS.IOU_NMS
+CROP_EXPAND = PS.CROP_EXPAND
+VARIANTS = PS.VARIANTS
+TITLES = PS.TITLES
+DEDUP_CMIN = PS.DEDUP_CMIN
+DEDUP_CONT = PS.DEDUP_CONT
+DEDUP_TRANS = PS.DEDUP_TRANS
+DEDUP_SHAPE = PS.DEDUP_SHAPE
+NT_CONT = PS.NT_CONT
+FOOT_TORSO_K = PS.FOOT_TORSO_K
+letterbox = PS.letterbox
+iou = PS.iou
+nms = PS.nms
+to_640 = PS.to_640
+norm_box = PS.norm_box
+YoloPose = PS.YoloPose
+_torso = PS._torso
+_box_h_px = PS._box_h_px
+_skel_same = PS._skel_same
+_dedup_skel = PS.dedup_skel
+_foot_pt_est = PS.foot_pt_est
+
+FAR_H = 0.30 * H          # 单应失败时的兜底：框高小于 108px 视为远区
 
 
 def load_court():
@@ -63,70 +80,6 @@ def is_far(b, kp=None):
         if abs(v[2]) > 1e-9:
             return (v[1] / v[2]) > (rs.GR_H / 2)
     return (b[3] - b[1]) < FAR_H
-
-
-def letterbox(img, size):
-    h, w = img.shape[:2]
-    r = min(size / w, size / h)
-    nw, nh = int(round(w * r)), int(round(h * r))
-    canvas = np.full((size, size, 3), 114, np.uint8)
-    dx, dy = (size - nw) // 2, (size - nh) // 2
-    canvas[dy:dy + nh, dx:dx + nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
-    blob = cv2.dnn.blobFromImage(canvas, 1 / 255.0, (size, size), swapRB=True)
-    return np.ascontiguousarray(blob), r, dx, dy
-
-
-def iou(a, b):
-    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
-    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
-    inter = ix * iy
-    if inter <= 0:
-        return 0.0
-    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / ua if ua > 0 else 0.0
-
-
-def nms(items, thr=IOU_NMS):
-    items = sorted(items, key=lambda z: -z[1])
-    keep = []
-    for it in items:
-        if all(iou(it[0], k[0]) < thr for k in keep):
-            keep.append(it)
-    return keep
-
-
-class YoloPose:
-    def __init__(self, path, size, device='GPU'):
-        self.size = size
-        self.core = ov.Core()
-        model = self.core.read_model(str(path))
-        cfg = {'INFERENCE_PRECISION_HINT': 'f16'} if device == 'GPU' else {}
-        try:
-            self.cm = self.core.compile_model(model, device, cfg)
-        except Exception:
-            self.cm = self.core.compile_model(model, 'CPU', {})
-        self.device = device
-        self.req = self.cm.create_infer_request()
-
-    def infer(self, img):
-        t0 = time.perf_counter()
-        blob, r, dx, dy = letterbox(img, self.size)
-        out = self.req.infer({0: blob})
-        arr = np.asarray(list(out.values())[0])[0].T
-        items = []
-        for row in arr:
-            s = float(row[4])
-            if s < PERSON_CONF:
-                continue
-            x, y, w, h = row[:4]
-            kp = []
-            if len(row) >= 5 + 51:
-                for k in range(17):
-                    kx, ky, kc = row[5 + k * 3:8 + k * 3]
-                    kp.append([(float(kx) - dx) / r, (float(ky) - dy) / r, float(kc)])
-            items.append(([(x - w / 2 - dx) / r, (y - h / 2 - dy) / r,
-                           (x + w / 2 - dx) / r, (y + h / 2 - dy) / r], s, kp))
-        return nms(items), (time.perf_counter() - t0) * 1000
 
 
 class MediaPipePose:
@@ -164,24 +117,17 @@ def stage1_reader(path, size=640):
     return frames, (time.perf_counter() - t0) * 1000 / max(1, len(frames))
 
 
-def to_640(img):
-    return cv2.resize(img, (W, H), interpolation=cv2.INTER_AREA)
-
-
-def norm_box(b):
-    return [round(float(b[0]) / W, 4), round(float(b[1]) / H, 4),
-            round(float(b[2]) / W, 4), round(float(b[3]) / H, 4)]
-
-
 def main():
     frames, decode_ms = stage1_reader(VIDEO)
     print('frames', len(frames), 'decode ms/frame', round(decode_ms, 2))
-    pose640 = YoloPose(ROOT / 'models/yolov8n-pose.onnx', 640, 'GPU')
-    pose320 = YoloPose(ROOT / 'models/yolov8n-pose-320.onnx', 320, 'GPU')
-    pose256 = YoloPose(ROOT / 'models/yolov8n-pose-256.onnx', 256, 'GPU')
-    # MPP256 代码保留（MediaPipePose），但本轮不再计算。
+    # ★ 2026-12-10：第二步整条流水线已抽到 pose_stage.PoseStage（生产机标扫描共用同一份）。
+    #   这里只负责「喂帧 + 记账」，算法一行都在 PoseStage 里。
+    stage = PS.PoseStage(ROOT / 'models', VARIANTS, 'GPU')
+    stage.set_court(COURT)
 
     out_rows = {v: [] for v in VARIANTS}
+    drop_rows = {v: [] for v in VARIANTS}
+    second_miss = []          # 第二步在第一步给的裁图里一个人都没找到的事件（跑完统一报错）
     times = {v: [] for v in VARIANTS}
     stage1_ms = []
     far_shoulder = {v: [] for v in VARIANTS}
@@ -191,123 +137,18 @@ def main():
 
     for fi, fr in enumerate(frames):
         t = T0 + fi / FPS
-        small = to_640(fr)
-        # 第一步与生产完全一致：彩色 + 长方体涂灰 + 脚点过滤 + 合并框
-        x0 = y0 = 0
-        sub = small
-        if DET[0]:
-            x0, y0, x1, y1 = [int(v) for v in DET[0]]
-            x0, y0 = max(0, x0), max(0, y0)
-            x1, y1 = min(W, x1), min(H, y1)
-            if x1 - x0 >= 32 and y1 - y0 >= 32:
-                sub = small[y0:y1, x0:x1].copy()
-            else:
-                x0 = y0 = 0
-        if DET[1] is not None and len(DET[1]) >= 3:
-            m = np.zeros(sub.shape[:2], np.uint8)
-            q = np.round(np.asarray(DET[1], np.float32) -
-                         np.float32([x0, y0])).astype(np.int32)
-            cv2.fillPoly(m, [q], 255)
-            sub[m == 0] = 114
-        t1 = time.perf_counter()
-        items, ms1 = pose640.infer(sub)
-        ms1 = (time.perf_counter() - t1) * 1000.0
+        res, ms1 = stage.process(fr)
         stage1_ms.append(ms1)
-        base = []
-        for b, s, kp in A._nms_people(items, 0.45):
-            wb = [b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0]
-            kp = [[q[0] + x0, q[1] + y0, q[2]] for q in kp]
-            if wb[3] < H * 0.28:
-                continue
-            fx, fy = A._foot_point(wb, kp)
-            if DET[2] is not None and len(DET[2]) >= 3:
-                if cv2.pointPolygonTest(np.asarray(DET[2], np.float32),
-                                        (fx, fy), False) < 0:
-                    continue
-            base.append({'bbox': wb, 'score': s, 'kpts': kp})
-        if not base:
-            for v in VARIANTS:
-                out_rows[v].append([round(t, 3), []])
-                times[v].append(ms1)
-            continue
-
-        # 第二阶段的公共裁剪参数
-        def crop_of(b):
-            x0, y0, x1, y1 = b
-            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-            side = max(x1 - x0, y1 - y0) * CROP_EXPAND
-            sx = VID_W / W
-            X, Y, S = cx * sx, cy * (VID_H / H), side * sx
-            x0 = int(max(0, X - S / 2)); y0 = int(max(0, Y - S / 2))
-            x1 = int(min(VID_W, X + S / 2)); y1 = int(min(VID_H, Y + S / 2))
-            return fr[y0:y1, x0:x1], x0, y0, (x1 - x0)
-
-        def second_yolo(model, b):
-            crop, x0, y0, cw = crop_of(b)
-            its, ms = model.infer(crop)
-            if not its:
-                return None, None, ms
-            best = max(its, key=lambda z: z[1] - 0.002 * (
-                abs((z[0][0] + z[0][2]) / 2 - cw / 2) +
-                abs((z[0][1] + z[0][3]) / 2 - cw / 2)))
-            sx, sy = VID_W / W, VID_H / H
-            nb = [(best[0][0] + x0) / sx, (best[0][1] + y0) / sy,
-                  (best[0][2] + x0) / sx, (best[0][3] + y0) / sy]
-            kp = [[(q[0] + x0) / VID_W, (q[1] + y0) / VID_H, q[2]] for q in best[2]]
-            return nb, kp, ms
-
-        def second_mp(b):
-            crop, x0, y0, cw = crop_of(b)
-            kp, ms = mpp.infer(crop)
-            kp = [[(q[0] / 256.0 * cw + x0) / VID_W,
-                   (q[1] / 256.0 * cw + y0) / VID_H, q[2]] for q in kp]
-            return kp, ms
-
-        # 每个变体独立复制基础数据，互不影响
         for v in VARIANTS:
-            people = [{'bbox': list(p['bbox']), 'score': p['score'],
-                       'kpts': [[q[0] / W, q[1] / H, q[2]] for q in p['kpts']]}
-                      for p in base]
-            model = pose320 if v == 'ylp640_320' else pose256
-            t2 = 0.0
-            call = 0
-            for p in people:
-                nb, kp, ms = second_yolo(model, p['bbox'])
-                t2 += ms
-                if kp is None:
-                    continue
-                call += 1
-                # 第二步精修数据（框 + 关键点）存在时，直接取代第一步
-                if nb is not None:
-                    p['bbox'] = nb
-                p['kpts'] = kp
-            times[v].append(ms1 + t2)
+            people, drops, miss, call, ms2 = res[v]
+            for m in miss:
+                second_miss.append({'t': round(t, 3), 'variant': v, **m})
+            # 计时口径与抽取前一致：第一步推理 + 这一帧第二步纯推理（不含裁图切片）
+            times[v].append(ms1 + ms2)
+            # 第二步成功精修次数（裁图里没找到人的不算）
             second_calls[v] += call
-
-            # 第二步精修后重新做脚点过滤：精修框可能漂到其他人/场外，
-            # 不重新过滤会把 0:18.17 那种低分框的脚点甩到 y=24m。
-            if DET[2] is not None and len(DET[2]) >= 3:
-                kept = []
-                poly = np.asarray(DET[2], np.float32)
-                for p in people:
-                    kp_px = [[q[0] * W, q[1] * H, q[2]] for q in p['kpts']]
-                    fx, fy = A._foot_point(p['bbox'], kp_px)
-                    if cv2.pointPolygonTest(poly, (fx, fy), False) >= 0:
-                        kept.append(p)
-                people = kept
-
-            # 第二步精修后的去重：各框来自不同裁剪，按社区建议做 NMS 0.5
-            # （单帧不用包含度合并，避免前后遮挡的两个人被并成一个）
-            items = [(p['bbox'], p['score'], p['kpts']) for p in people]
-            people = [{'bbox': list(b), 'score': s, 'kpts': kp}
-                      for b, s, kp in A._nms_people(items, 0.5)]
-
-            out_rows[v].append([round(t, 3), [
-                {'bbox': norm_box(p['bbox']), 'score': round(p['score'], 3),
-                 'kpts': [[round(q[0], 4), round(q[1], 4), round(q[2], 3)]
-                          for q in p['kpts']]}
-                for p in people
-            ]])
+            out_rows[v].append([round(t, 3), PS.row_of(people)])
+            drop_rows[v].append([round(t, 3), drops])
 
             # 固定看最右侧的远区人，避免指标在人之间跳
             cands = [p for p in people if is_far(p['bbox'], p.get('kpts'))]
@@ -323,7 +164,19 @@ def main():
     json_out = {
         'video': 'annot.mp4', 't0': T0, 't1': T1, 'fps': FPS,
         'variants': VARIANTS,
+        # ★ 落盘这次用的场地标定：检测裁切区 / 涂灰多边形 / 脚点过滤四边形都由它决定，
+        #   标定一动整份数据就会变（2026-12-08 就因为左边线挪动，重跑结果与旧数据差 0.5% 的框）。
+        'court': COURT,
+        'det_region': [list(DET[0]) if DET[0] else None,
+                       [[round(float(x), 4), round(float(y), 4)] for x, y in DET[1]] if DET[1] is not None else None,
+                       [[round(float(x), 4), round(float(y), 4)] for x, y in DET[2]] if DET[2] is not None else None],
         'people': out_rows,
+        # 被丢掉的人（每帧）：reason = foot_out（精修后脚点出界）/ skel（骨架判同一身体，
+        # 重复框）/ no_torso_dup（躯干算不出，且与同帧某个框的包含度 ≥ 0.60）
+        # src / src_bbox 指向它来自哪一个第一步框，方便回溯「这个人为什么没了」
+        'dropped': drop_rows,
+        # 第二步在第一步给的裁图里一个人都没找到的事件（正常应为空）
+        'second_miss': second_miss,
         'timing': {v: {'frames': len(times[v]), 'total_ms': float(sum(times[v])),
                        'mean_ms': float(np.mean(times[v])), 'second_calls': second_calls[v],
                        'second_avg': second_calls[v] / max(1, len(times[v]))} for v in VARIANTS},
@@ -372,6 +225,22 @@ th{{background:#1b1f27;color:#9fb3c8}} td:first-child,th:first-child{{text-align
 </body></html>"""
     (ROOT / 'pose_exp_report.html').write_text(html, encoding='utf-8')
     print('report saved')
+
+    # ★ 第二步漏检必须报错，不许静默：
+    #   第一步（模糊图）说「这里有个人」，第二步（清晰图）却说「我没找到」——按设计不可能，
+    #   真发生了要么是裁图窗口算错了，要么是第一步误检。数据已经落盘，这里只负责把事情喊出来。
+    if second_miss:
+        print('\n' + '!' * 72)
+        print('第二步漏检 %d 次：第一步说这里有个人，第二步在裁图里一个人都没找到。'
+              % len(second_miss))
+        for m in second_miss[:20]:
+            print('  %.2fs %s 第一步框#%d 分数 %.2f 裁图窗口 %s'
+                  % (m['t'], m['variant'], m['src'], m['src_score'], m['crop']))
+        if len(second_miss) > 20:
+            print('  …… 其余 %d 条见 pose_exp_results.json 的 second_miss' % (len(second_miss) - 20))
+        print('请判断：是代码有问题（裁图窗口算错），还是第一步误检。')
+        print('!' * 72)
+        raise SystemExit(2)
 
 
 if __name__ == '__main__':

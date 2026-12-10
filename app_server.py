@@ -1366,7 +1366,269 @@ def pose_tracks_file(variant):
     v = str(variant or '')
     if not re.fullmatch(r'[A-Za-z0-9_]{1,40}', v):
         return None
-    return os.path.join(SIGNAL_DIR, 'pose_tracks_%s.json' % v)
+    return use_proj(os.path.join(SIGNAL_DIR, 'pose_tracks_%s.json' % v))
+
+
+# ---------------- 机标菜单「人形检测」（2026-12-10 用户拍板：菜单里单独一个按钮） ----------------
+# 一条视频一份，命名跟 signal / vhit / ground 同一套（§4.2）：
+#   项目文件夹里 → sig/posescan_v<指纹前 8 位>.json；否则老位置 sig/posescan_<路径哈希 16 位>.json
+# 内容与离线实验的 pose_exp_results.json 同形（people[变体] = [[t, [行...]], ...]），
+# 页面 ensureVariantTracks 不用改就能吃；追踪仍在页面里算，轨迹照旧写 pose_tracks_<变体>.json。
+POSE_JOBS = {}            # key_of(path) -> pose_scan.PoseScanJob
+POSE_JOB_LOCK = threading.RLock()
+
+
+def pose_scan_file(path, create=False):
+    """这条视频的人形扫描结果该放哪。create=True 时才建目录（读路径不该有副作用）。"""
+    if not path:
+        return None
+    fp = video_fp(path)
+    if not fp:
+        return None
+    k8 = fp_short(fp)
+    k16 = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    if project_owns(path):
+        root = project_dir()
+        if root:
+            d = os.path.join(root, 'sig')
+            if os.path.isdir(d) or create:
+                try:
+                    if create:
+                        os.makedirs(d, exist_ok=True)
+                    return os.path.join(d, 'posescan_v%s.json' % k8)
+                except OSError:
+                    pass
+    return os.path.join(SIGNAL_DIR, 'posescan_%s.json' % k16)
+
+
+def load_pose_scan(path):
+    f = pose_scan_file(path)
+    if not f or not os.path.isfile(f):
+        return None
+    try:
+        with open(f, encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def merge_pose_scan(path, rows, drops, miss, cov, variants, court, fps=30.0):
+    """把本次扫到的区间并进缓存：只替换 cov 覆盖到的时间段，其余保留。
+
+    与 merge_signal_track 同一口径：画面扫描是按缺口补的，不能整份覆盖。
+    """
+    f = pose_scan_file(path, create=True)
+    if not f:
+        return None
+    old = load_pose_scan(path) or {}
+    ranges = [(float(a), float(b)) for a, b in (cov or [])]
+
+    def covered(t):
+        return any(a - 0.05 <= t <= b + 0.05 for a, b in ranges)
+
+    op = old.get('people') or {}
+    od = old.get('dropped') or {}
+    out_p, out_d = {}, {}
+    for v in (variants or []):
+        keep = [r for r in (op.get(v) or []) if not covered(float(r[0]))]
+        out_p[v] = sorted(keep + list((rows or {}).get(v) or []),
+                          key=lambda r: float(r[0]))
+        keepd = [r for r in (od.get(v) or []) if not covered(float(r[0]))]
+        out_d[v] = sorted(keepd + list((drops or {}).get(v) or []),
+                          key=lambda r: float(r[0]))
+    om = [m for m in (old.get('second_miss') or [])
+          if not covered(float(m.get('t', -1)))]
+    # 覆盖区间取并集再合并相邻段：节流落盘每次都会带来一条「到哪了」的区间，
+    # 不合并的话 ranges 会攒出一堆重叠碎片（[[0,0.033],[0,2.967],[0,3.0]]）。
+    raw = sorted([(round(float(a), 3), round(float(b), 3))
+                  for a, b in list(old.get('ranges') or []) + list(ranges)])
+    allr = []
+    for a, b in raw:
+        if allr and a <= allr[-1][1] + 0.05:
+            allr[-1] = (allr[-1][0], max(allr[-1][1], b))
+        else:
+            allr.append((a, b))
+    data = {
+        'path': os.path.abspath(path),
+        'video': os.path.basename(path),
+        'saved': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'fps': fps,
+        'variants': list(variants or []),
+        'court': court,
+        'people': out_p,
+        'dropped': out_d,
+        'second_miss': om + list(miss or []),
+        'ranges': [list(r) for r in allr],
+    }
+    d = os.path.dirname(f)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = f + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, ensure_ascii=False, default=float)
+    os.replace(tmp, f)
+    return f
+
+
+def _pose_flush(job):
+    """pose_scan.PoseScanJob 的落盘回调。"""
+    rows, drops, miss, cov = job.snapshot()
+    merge_pose_scan(job.path, rows, drops, miss, cov, job.variants, job.court)
+
+
+def clear_pose_scan(path):
+    """删掉这条视频的人形扫描结果（只删这一个文件）。返回删了几个。"""
+    f = pose_scan_file(path)
+    if f and os.path.isfile(f):
+        try:
+            os.remove(f)
+            return 1
+        except OSError:
+            return 0
+    return 0
+
+
+_TRACK_IDS_CACHE = {}     # 文件路径 -> (mtime, size, set(号))
+
+
+def _id_sig(by_id):
+    """「号 → 帧集合」的指纹：只看谁在哪几帧，不看文件怎么写。"""
+    try:
+        txt = '\n'.join('%d:%s' % (int(i), ','.join(str(int(x)) for x in sorted(fs)))
+                        for i, fs in sorted((by_id or {}).items()))
+    except Exception:
+        return ''
+    return hashlib.sha1(txt.encode('utf-8')).hexdigest()
+
+
+def pose_track_ids(variant):
+    """当前这一版轨迹里有哪些追踪号；文件不在就返回 None（不拦）。
+
+    缓存按 mtime + 大小失效：人标每改一次都会问一遍，不能每次都解析 10 MB。
+    """
+    f = pose_tracks_file(variant)
+    if not f or not os.path.isfile(f):
+        return None
+    st = os.stat(f)
+    hit = _TRACK_IDS_CACHE.get(f)
+    if hit and hit[0] == int(st.st_mtime) and hit[1] == st.st_size:
+        return hit[2]
+    ids = set()
+    try:
+        with open(f, encoding='utf-8') as fh:
+            tr = json.load(fh)
+        for r in (tr.get('rows') or []):
+            for d in (r.get('dets') or []):
+                try:
+                    ids.add(int(d.get('id')))
+                except (TypeError, ValueError):
+                    pass
+    except Exception:
+        return None
+    _TRACK_IDS_CACHE[f] = (int(st.st_mtime), st.st_size, ids)
+    return ids
+
+
+# ---------------- 身份标注（人工认人） ----------------
+# 第三部分「身份识别」的人工真值：哪几段追踪号其实是同一个人。
+# 只落在 labels/identity_labels_<变体>.json —— 这是实验标注，不是用户的事件标注，
+# 所以**绝不写 app_state / 人标**。
+IDLABEL_DIR = os.path.join(ROOT, 'labels')
+
+
+def identity_labels_file(variant):
+    v = str(variant or '')
+    if not re.fullmatch(r'[A-Za-z0-9_]{1,40}', v):
+        return None
+    return use_proj(os.path.join(IDLABEL_DIR, 'identity_labels_%s.json' % v))
+
+
+# ★ 人标（身份标注 = 哪几段追踪号其实是同一个人）也进项目文件。
+# 一个变体只有几 KB（45 个号的 assign + 7 个名字），塞进 annot.idlabel 一点都不占地方。
+# 意义：项目文件是唯一真相 —— 换机器、清过 labels/、或另一会话重跑了追踪，
+# 都还能从项目里把 04:xx 小时的人工认人结果捞回来。这是第三部分（身份识别）
+# 和第二部分（轨迹追踪）调参的唯一真值。
+IDLABEL_KEY = 'idlabel'
+
+
+def idlabel_snapshot():
+    """把人标（身份标注）各变体抄一份进项目文件（每个变体几 KB）。
+
+    ★ 2026-12-10 修正（三期搬迁后的真 bug）：以前是扫 IDLABEL_DIR（老位置 `labels/`），
+      可搬进项目文件夹 `cache/` 后文件名变成 `identity_labels_<指纹8位>_<变体>.json`，
+      老位置又空了 —— 于是 snapshot 一个变体也扫不到，**项目文件的 idlabel 被写成空的**
+      （01:45 一次页面刷新触发的自动保存就把它洗掉了）。
+      现在先按轨迹变体列表走 identity_labels_file()（二期映射：项目文件夹优先），
+      再兜底扫老位置（新变体还没登记进 assets 时）。
+
+    顺带抄上该变体的裁图 meta（377 B）：里面有 src_bytes / src_mtime / src_n_ids，
+    即「这份人标对应哪一遍追踪」。人标只有帧号和追踪号，脱离这一版编号就读不懂了
+    —— 12-09 就是两版编号混在一起，查了半天。
+    """
+    out = {'saved': time.strftime('%Y-%m-%d %H:%M:%S'), 'variants': {}, 'meta': {}}
+    cand = []                      # [(变体, 真正该读的那份文件)]
+    seen = set()
+    for v in pose_variants():
+        f = identity_labels_file(v)
+        if f and os.path.isfile(f):
+            cand.append((v, f))
+            seen.add(v)
+    try:
+        fns = sorted(os.listdir(IDLABEL_DIR))
+    except OSError:
+        fns = []
+    for fn in fns:
+        m = re.fullmatch(r'(?:[0-9a-f]{8}_)?identity_labels_([A-Za-z0-9_]{1,40})\.json', fn)
+        if m and m.group(1) not in seen:
+            cand.append((m.group(1), os.path.join(IDLABEL_DIR, fn)))
+    for v, f in cand:
+        try:
+            with open(f, 'r', encoding='utf-8') as fh:
+                j = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not (isinstance(j, dict) and isinstance((j.get('data') or {}).get('assign'), dict)):
+            continue
+        out['variants'][v] = j
+        mf = use_proj(os.path.join(SIGNAL_DIR, 'idlabel_%s' % v, 'meta.json'))
+        try:
+            with open(mf, 'r', encoding='utf-8') as fh:
+                out['meta'][v] = json.load(fh)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def idlabel_restore(j):
+    """项目里带了人标、而本机 labels/ 没有这个变体的文件 → 落一份。
+
+    ★ 只在「本机没有」时写：绝不用旧项目覆盖正在标的那份。
+    ★ 2026-12-10 修正：项目文件里 idlabel 一直在**顶层**（见 project_snapshot 的返回），
+      这里原来读 `annot.idlabel`，于是「项目里有、本机没有」时永远补不出来。两个都认。
+    """
+    got = j.get(IDLABEL_KEY) or (j.get('annot') or {}).get(IDLABEL_KEY) or {}
+    vs = got.get('variants') if isinstance(got, dict) else None
+    if not isinstance(vs, dict):
+        return []
+    wrote = []
+    for v, body in vs.items():
+        f = identity_labels_file(v)
+        if not f or not isinstance(body, dict):
+            continue
+        if not isinstance((body.get('data') or {}).get('assign'), dict):
+            continue
+        if os.path.exists(f):
+            continue
+        try:
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            tmp = '%s.%d.tmp' % (f, os.getpid())
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(body, fh, ensure_ascii=False)
+            os.replace(tmp, f)
+            wrote.append(v)
+        except OSError:
+            pass
+    return wrote
 
 
 # ---------------- 「场地活动」轨道（俯视光流） ----------------
@@ -2648,6 +2910,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_ground(q)
         if u.path == '/api/pose_exp':
             return self.api_pose_exp(q)
+        if u.path == '/api/pose_scan/status':
+            return self.api_pose_scan_status(q)
+        if u.path == '/api/pose_scan/data':
+            return self.api_pose_scan_data(q)
         if u.path == '/api/spec':
             return self.api_spec(q)
         if u.path == '/api/proxy/status':
@@ -2721,6 +2987,12 @@ class Handler(BaseHTTPRequestHandler):
         b = self._body()
         if u.path == '/api/pose_tracks/dump':
             return self.api_pose_tracks_dump(b)
+        if u.path == '/api/pose_scan/start':
+            return self.api_pose_scan_start(b)
+        if u.path == '/api/pose_scan/clear':
+            return self.api_pose_scan_clear(b)
+        if u.path == '/api/identity_labels/save':
+            return self.api_identity_labels_save(b)
         if u.path == '/api/open':
             return self.api_open(b)
         if u.path == '/api/project/new':
@@ -3173,6 +3445,94 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(j)
         except Exception as e:
             return self._json({'ok': False, 'error': str(e)})
+
+    # ---- 机标菜单「人形检测」（2026-12-10） ----
+    def api_pose_scan_start(self, b):
+        """开始人形检测：按区间扫原始分辨率画面，跑 640+320 / 640+256 两个变体。
+
+        body: {path?, from?, to?}  起止秒留空 = 整条视频。一条视频同时只允许一个作业。
+        不碰击球 / 回合 / 信号轨道，也不碰 app_state —— 只写 posescan 文件。
+        """
+        path = self._b_path(b)
+        if not path or not os.path.isfile(path):
+            return self._json({'ok': False, 'error': '没有打开视频'}, 400)
+        with POSE_JOB_LOCK:
+            old = POSE_JOBS.get(key_of(path))
+            if old and not old.done and not old.stopped:
+                return self._json({'ok': False, 'error': '人形检测已经在跑'}, 409)
+        info = probe(path) or {}
+        dur = float(info.get('duration') or 0.0)
+        if dur <= 0.1:
+            return self._json({'ok': False, 'error': '视频时长读不出来'}, 400)
+        try:
+            a = float(b.get('from')) if b.get('from') not in (None, '') else 0.0
+            e = float(b.get('to')) if b.get('to') not in (None, '') else dur
+        except (TypeError, ValueError):
+            return self._json({'ok': False, 'error': '起止秒数不是数字'}, 400)
+        a = max(0.0, min(a, max(0.0, dur - 0.1)))
+        e = max(a + 0.1, min(e, dur))
+        w = int(info.get('width') or 1920)
+        h = int(info.get('height') or 1080)
+        if int(info.get('rotation') or 0) in (90, 270):
+            w, h = h, w
+        court = (get_state(path) or {}).get('court')
+        # ★ 没有球场标定就不许扫：第一步的「裁切区涂灰」和「脚点过滤」都靠 court，
+        #   缺了它产出的框/骨架与离线实验口径完全不同，页面拿去算轨迹会整体偏掉。
+        #   宁可让用户先标球场，也不要静默产出一份不可用的数据。
+        if not court:
+            return self._json({'ok': False,
+                               'error': '这条视频还没有球场标定（先标球场再跑人形检测）'}, 400)
+        try:
+            import pose_stage
+            import pose_scan
+        except Exception as ex:
+            return self._json({'ok': False, 'error': '人形检测模块加载失败：%s' % ex}, 500)
+        job = pose_scan.PoseScanJob(path, [(a, e)], vid_size=(w, h),
+                                    variants=pose_stage.VARIANTS, court=court,
+                                    on_flush=_pose_flush)
+        with POSE_JOB_LOCK:
+            POSE_JOBS[key_of(path)] = job
+        job.start()
+        return self._json({'ok': True, 'start': round(a, 2), 'end': round(e, 2),
+                           'size': [w, h], 'variants': list(job.variants),
+                           'court': bool(court)})
+
+    def api_pose_scan_status(self, q=None):
+        path = self._q_path(q)
+        if not path:
+            return self._json({'exists': False, 'has_data': False})
+        with POSE_JOB_LOCK:
+            job = POSE_JOBS.get(key_of(path))
+        f = pose_scan_file(path)
+        has = bool(f and os.path.isfile(f))
+        if not job:
+            return self._json({'exists': False, 'has_data': has})
+        s = job.status()
+        s['has_data'] = has
+        return self._json(s)
+
+    def api_pose_scan_data(self, q=None):
+        """这条视频的人形扫描结果（与 pose_exp_results.json 同形，页面直接吃）。"""
+        path = self._q_path(q)
+        j = load_pose_scan(path) if path else None
+        if not j:
+            return self._json({'ok': False,
+                               'error': '还没有人形检测数据（机标菜单 → 人形检测）'})
+        j['ok'] = True
+        return self._json(j)
+
+    def api_pose_scan_clear(self, b):
+        """清除这条视频的人形扫描结果（只删 posescan 文件；轨迹 / 人标不动）。"""
+        path = self._b_path(b)
+        if not path:
+            return self._json({'ok': False, 'error': '没有打开视频'}, 400)
+        with POSE_JOB_LOCK:
+            job = POSE_JOBS.pop(key_of(path), None)
+        if job and not job.done:
+            # 先摘掉落盘回调再杀：否则作业收尾时会把刚删掉的文件又写回来
+            job.on_flush = None
+            job.kill()
+        return self._json({'ok': True, 'removed': clear_pose_scan(path)})
 
     def api_pose_tracks_dump(self, b):
         """把前端算出的「追踪号 + 轨迹」原样落盘（调试用）。

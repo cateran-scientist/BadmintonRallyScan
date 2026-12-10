@@ -370,6 +370,20 @@
           <button id="stopBtn">终止</button>
         </div>
       </div>
+      <!-- ★ 2026-12-10：人形检测（640+320 / 640+256 两个变体）单独一个按钮，
+           不并进上面的机标扫描 —— 它会让机标慢约 3 倍，所以只在需要时手动跑。
+           起止秒留空 = 整条视频。清除只删人形扫描结果，不动机标 / 轨迹 / 人标。 -->
+      <div class="row" style="margin-top:6px">
+        <button id="poseScanBtn" title="扫原始分辨率画面，跑 640+320 / 640+256 两个人形变体（第一步只用来给第二步裁图定位）。起止秒留空 = 整条视频">人形检测</button>
+        <button id="poseClearBtn" title="清除这条视频的人形检测结果；机标、轨迹、人标都不动">清除人形</button>
+      </div>
+      <div class="row" style="margin-top:2px">
+        <input id="poseFrom" type="number" step="1" min="0" placeholder="起秒" style="width:64px"
+               title="从第几秒开始扫（视频本地时间）；留空 = 0">
+        <input id="poseTo" type="number" step="1" min="0" placeholder="止秒" style="width:64px"
+               title="扫到第几秒为止；留空 = 片尾">
+        <span class="hint" id="poseScanMemo" style="margin-left:6px"></span>
+      </div>
     </div>
   </div>
 
@@ -5692,6 +5706,11 @@ function applyOpen(j){
   D.fps = j.video.fps > 1 ? j.video.fps : 30;
   D.token = j.token; D.proxyToken = j.proxyToken || null;
   setTracks(j.state.tracks, j);
+  // 换视频：清掉「第二步姿态实验」的缓存。那份数据由 pose_exp.py 离线算好、
+  // 只对某一条视频有效（文件里写着 video 字段）；不清就会把上一部片的人形 / 脚点
+  // 轨道继续画在新片上，看起来像是新视频的检测结果。
+  D.pexp = null; D.pexpWrist = null; D.vtracks = {}; D.vfix = {};
+  D.pexpFailed = false; D.pexpWhy = '';
   // 换视频：停掉上一部片的 0.25× 慢放音轨，慢放缓存按视频区分
   slowAudUrl = ''; D.slowAudioReady = false; D.slowAudioBuilding = false;
   stopSlowAudio();
@@ -5897,6 +5916,76 @@ async function startDetect(opts){
   }catch(e){ toast('启动失败：' + e.message); }
 }
 $('detectBtn').onclick = () => startDetect();
+
+/* ---------- 人形检测（2026-12-10）：机标菜单里单独一个按钮 ----------
+   不并进机标扫描：两个变体合计约 120 ms/帧，并进去机标会慢约 3 倍。
+   扫完把结果读回 D.pexp，页面照旧用 trackRows 算追踪号、写 pose_tracks_<变体>.json。 */
+let poseTimer = null;
+function poseMemo(s){ const e = $('poseScanMemo'); if (e) e.textContent = s || ''; }
+
+async function startPoseScan(){
+  if (!D.path){ toast('先打开视频'); return; }
+  const a = $('poseFrom').value, b = $('poseTo').value;
+  try{
+    const r = await (await fetch('/api/pose_scan/start', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({path: D.path,
+                            from: a === '' ? null : +a,
+                            to: b === '' ? null : +b})})).json();
+    if (!r.ok){ toast(r.error || '启动失败', 4000); return; }
+    toast('人形检测：' + fmt(r.start) + ' ~ ' + fmt(r.end), 3200);
+    pollPoseScan();
+  }catch(e){ toast('启动失败：' + e.message); }
+}
+
+function pollPoseScan(){
+  clearTimeout(poseTimer);
+  poseTimer = setTimeout(async () => {
+    let s = null;
+    try{ s = await (await fetch(apiUrl('/api/pose_scan/status'))).json(); }
+    catch(e){ pollPoseScan(); return; }
+    if (!s || !s.exists){
+      /* 作业没了（被清除 / 服务端重启）：有数据就把结果读回来 */
+      poseMemo(s && s.has_data ? '已完成' : '');
+      if (s && s.has_data) await reloadPoseExp();
+      return;
+    }
+    const pct = ((s.progress || 0) * 100).toFixed(1);
+    const head = s.running ? (s.paused ? '已暂停 ' : '扫描中 ') : (s.done ? '完成 ' : '已终止 ');
+    poseMemo(head + pct + '% · ' + (s.t != null ? fmt(s.t) : '') + ' · ' + (s.frames || 0) + ' 帧'
+             + (s.error ? ' · 出错：' + s.error : ''));
+    if (s.running){ pollPoseScan(); return; }
+    await reloadPoseExp();
+    poseMemo('完成 · ' + (s.frames || 0) + ' 帧'
+             + (s.miss ? ' · 第二步漏检 ' + s.miss + ' 次' : ''));
+  }, 1500);
+}
+
+/* 人形数据变了（扫完 / 清除）：丢掉缓存的 D.pexp 与两条变体轨迹，重新读一遍 */
+async function reloadPoseExp(){
+  D.pexp = null; D.pexpFailed = false; D.pexpWhy = '';
+  D.vtracks = {}; D.vfix = {};
+  _pexpLoading = false;
+  await ensurePoseExp();
+  draw(); drawDbgOverlay();
+}
+
+$('poseScanBtn').onclick = () => startPoseScan();
+$('poseClearBtn').onclick = async () => {
+  if (!D.path){ toast('先打开视频'); return; }
+  if (!confirm('清除这条视频的人形检测结果？\n（机标、轨迹、人标都不动）')) return;
+  try{
+    const r = await (await fetch('/api/pose_scan/clear', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({path: D.path})})).json();
+    if (!r.ok){ toast(r.error || '清除失败', 4000); return; }
+    clearTimeout(poseTimer);
+    D.pexp = null; D.pexpFailed = false; D.vtracks = {}; D.vfix = {};
+    poseMemo(r.removed ? '已清除' : '本来就没有数据');
+    draw(); drawDbgOverlay();
+    toast(r.removed ? '人形检测数据已清除' : '这条视频本来就没有人形检测数据', 2600);
+  }catch(e){ toast('清除失败：' + e.message); }
+};
 
 /* ---------- 用户改播放位置 → 只报位置，不切机标 ----------
    2026-11-29 改的行为：以前是「一改位置就把机标整体切过去重扫」，
