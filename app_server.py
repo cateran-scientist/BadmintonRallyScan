@@ -245,7 +245,7 @@ def _foot_point(bbox, kp):
     return tx, y2 - a
 
 
-def _detect_people_img(img, prev, t, bands=True, crop=None, poly=None, ground=None):
+def _detect_people_img(img, prev, t, bands=False, crop=None, poly=None, ground=None):
     """YOLO 姿态检测人形；脚点口径见 _foot_point（§27：框底垂足 − 半踝高差）。
 
     躯干中点 = 左右肩（5/6）+ 左右髋（11/12）中置信度 ≥0.2 的点的水平均值；
@@ -255,7 +255,12 @@ def _detect_people_img(img, prev, t, bands=True, crop=None, poly=None, ground=No
     poly 是同一长方体在整帧上的投影多边形（像素点），框外像素涂 114 灰，
     避免把场外人员送进模型；ground 是地面场地四边形（整帧像素点），
     脚点不在其中的检测直接丢弃。坐标仍换回整帧。
-    bands=False 时只跑裁切/整帧一次，供机标扫描逐帧使用。
+
+    bands：**默认关闭**（2026-12-08 用户决定）。
+      3 条竖带 = 沿 x 三分、只取上半幅 62% 高、相邻带重叠 6% 的三块裁片，各跑一次推理。
+      实测（0:00–0:10，300 帧，任务书 §16.5）：竖带每帧多 0.65 个重复框（同一个人的半截框，
+      底边正好卡在带子下边界，IoU≈0.13 所以 NMS 0.45 删不掉），真检出增益约 0~7 个 / 300 帧，
+      耗时 264 → 68 ms/帧。结论是净亏，故关掉；想再试就显式传 bands=True。
     """
     if img is None:
         return {'people': [], 't': float(t), 'error': 'frame'}

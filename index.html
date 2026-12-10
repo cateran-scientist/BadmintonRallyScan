@@ -2035,8 +2035,11 @@ function inv3(H){
           [B * id, (a * i - c * g) * id, -(a * f - c * d) * id],
           [C * id, -(a * h - b * g) * id, (a * e - b * d) * id]];
 }
-const TRACK_COLORS = ['#22d3ee', '#60a5fa', '#a3e635', '#fbbf24', '#f472b6',
-                      '#c084fc', '#34d399', '#fb923c', '#e879f9', '#38bdf8'];
+/* 人形框 / 骨架 / 脚点轨迹共用的号色板。
+   ★ 不放绿色系：球场地板是绿的，绿框（原 #a3e635 黄绿、#34d399 翠绿）贴上去看不清
+     （用户 12-09 18:27 提）。换成纯白 + 亮红，绿地板和蓝地板上都够扎眼。 */
+const TRACK_COLORS = ['#22d3ee', '#60a5fa', '#ffffff', '#fbbf24', '#f472b6',
+                      '#c084fc', '#ef4444', '#fb923c', '#e879f9', '#38bdf8'];
 /* 常加速度卡尔曼：状态为 [位置, 速度, 加速度]，单位分别是 m、m/帧、m/帧²。
    物理约束：速度 ≤12 m/s，加速度 ≤5.5 m/s²。 */
 const KF_F = [[1, 1, 0.5], [0, 1, 1], [0, 0, 1]];
@@ -2169,18 +2172,169 @@ function courtEdgeDist(f){
   const dx = Math.min(f[0], COURT_W - f[0]), dy = Math.min(f[1], COURT_L - f[1]);
   return (dx < 0 || dy < 0) ? 0 : Math.min(dx, dy);
 }
+/* ================= 同帧去重 + 脚点 + 追踪（2026-12-09 用户拍板，整段重写） =================
+   病根：第二步按每个第一步框分别裁图精修，各裁图互相看不见 ⇒ 同一个人在**同一帧**
+   会拿到两个框（一个全身、一个只有上半身）。两个框进了追踪器就是两个人 ⇒ 两个号在
+   同一个人身上来回抢（号抖动），或者一个号被半身框的假脚点带跑（串扰）。
+
+   新流程（用户 12-09 定的顺序）：
+     ① 第二步检出的**全部**框都参与去重（不看分数；低分框同样可能是真身）
+     ② 先找几何上重叠的框对，再用骨架判「是不是同一帧的同一个身体」：
+          · 躯干 = 肩中点(5,6) → 髋中点(11,12)，四个点都要可信（conf ≥0.4）、躯干长 >3 px
+          · 整体平移 = 两个躯干中心的距离 ÷ 两框里较高的那个
+          · 形状差 = 各关节先减躯干中心、再除躯干长，逐点差的均值（缩放+对齐后）
+          · 判据：平移 ≤0.06 且 形状差 ≤0.12 ⇒ 同一个身体，丢分数低的那个
+          · 只有包含度 > 0.5 的框对才比骨架（README 2026-12-10；实测把门槛从 0.85 放到 0.5
+            对全片结果没有任何影响：号 30 / 断点 28 / 串扰 2 号 24 帧 / 骨架杀 24 个框，全不变）
+          · 躯干算不出（含髋被挡）⇒ 与同帧**任何框**的包含度都 < 0.60 才保留，否则丢弃
+            （README 2026-12-10 用户拍板：宁可误杀，也不许留下重合骨架）。实测全片 20 个：
+            11 个（0:57.60~0:57.93 张华弯腰捡球）包含度 ≤0.384 全留，9 个（1:38.80、
+            2:44.27~2:45.47）包含度 0.935~1.0 全丢 ⇒ 号 30→29、人物级断点 28→27、串扰不变
+     ③ 留下来的框各算一个候选脚点：两踝都可信 ⇒ 老口径 v3；踝缺失 ⇒ 用骨架估
+        「全框人形的框底线」（肩中点 y + 2.83×躯干长，完整人形 18597 条实测中位 2.826）
+     ④ 候选轨迹 = active 池里这帧还能活的轨迹；预测用 tri（最后两个观测连直线外推）
+          代价 = 到预测点的距离(米) + 0.05×(1−分数)   ← 位置是主项，概率只当平局偏置
+          到「最后实测位置」超物理极限 ⇒ 代价无穷（见下面 GATE_PX 的说明）
+     ⑤ 匈牙利；配上 ⇒ 续命并落「修正脚点」（预测与实测折中 0.6）；没配上 ⇒ 回 active 池；
+        没配上的候选点过出生门（0.35）才开新号
+
+   实测（annot.mp4 前 2:50，18614 个真人-帧，人标 12-09 改标后）：
+     现行 45 号 / 串扰 6 号 35 帧 / 检测级断点 121 / 人物级断点 59 / ≤8 帧短断点 30
+     新版 30 号 / 串扰 2 号 24 帧 / 检测级断点  28 / 人物级断点 28 / ≤8 帧短断点  4
+     去重核对：骨架杀的 24 个框全部是「同一个人」（杀错 0）；31 对同人双框里 7 对
+     没有髋关节，按「直接丢弃」处理，那 7 对随之消失。
+   ⚠ 改这条链路会改变追踪号 ⇒ 必须先重跑轨迹、重做缩略图（_t_idlabel_prep.py --force），
+     再把人标按「帧 → 框」迁移过去。 */
+const DEDUP_CMIN = 0.4;        /* 去重判「关节可信」的门槛（比脚点的 0.2 严：宁可不判，不许错杀） */
+const DEDUP_CONT = 0.5;        /* 包含度必须**严格大于**它才比骨架（README 2026-12-10；实测 0.85→0.5 结果不变） */
+const NT_CONT = 0.60;          /* 躯干算不出时：与同帧任何框的包含度都 < 它才保留，否则丢弃 */
+const DEDUP_TRANS = 0.06;      /* 整体平移 / 框高：同人 ≤0.024、异人 ≥0.128，取空档正中 */
+const DEDUP_SHAPE = 0.12;      /* 缩放+对齐后形状差：同人 ≤0.103、异人 ≥0.128 */
+const FOOT_TORSO_K = 2.83;     /* 框底 = 肩中点 y + K×躯干长（完整人形实测） */
+const COR_BETA = 0.6;          /* 修正脚点 = 预测 + β×(实测−预测) */
+
+/* 躯干：返回 {c:中心, L:躯干长, sh:肩中点, hp:髋中点}，单位都是 640×360 像素。 */
+function poseTorso(p){
+  const kp = p && p.kpts;
+  if (!kp || kp.length < 17) return null;
+  for (const i of [5, 6, 11, 12]) if (!(kp[i][2] >= DEDUP_CMIN)) return null;
+  const sh = [(kp[5][0] + kp[6][0]) / 2 * 640, (kp[5][1] + kp[6][1]) / 2 * 360];
+  const hp = [(kp[11][0] + kp[12][0]) / 2 * 640, (kp[11][1] + kp[12][1]) / 2 * 360];
+  const L = Math.hypot(sh[0] - hp[0], sh[1] - hp[1]);
+  if (!(L > 3)) return null;
+  return {c: [(sh[0] + hp[0]) / 2, (sh[1] + hp[1]) / 2], L, sh, hp};
+}
+/* 两个框的骨架是不是同一帧的同一个身体。返回 {same, trans, shape, shared}；躯干算不出返回 null。 */
+function poseSkelSame(a, b, ta, tb){
+  if (!ta || !tb) return null;
+  const ka = a.kpts, kb = b.kpts;
+  if (!ka || !kb || ka.length < 17 || kb.length < 17) return null;
+  const Hpx = Math.max((a.bbox[3] - a.bbox[1]) * 360, (b.bbox[3] - b.bbox[1]) * 360);
+  if (!(Hpx > 1)) return null;
+  const shared = [];
+  for (let j = 0; j < 17; j++) if (ka[j][2] >= DEDUP_CMIN && kb[j][2] >= DEDUP_CMIN) shared.push(j);
+  const trans = Math.hypot(ta.c[0] - tb.c[0], ta.c[1] - tb.c[1]) / Hpx;
+  if (shared.length < 4) return {same: false, trans, shape: 9, shared: shared.length};
+  let s = 0;
+  for (const j of shared){
+    const ax = ka[j][0] * 640, ay = ka[j][1] * 360;
+    const bx = kb[j][0] * 640, by = kb[j][1] * 360;
+    const dx = (ax - ta.c[0]) / ta.L - (bx - tb.c[0]) / tb.L;
+    const dy = (ay - ta.c[1]) / ta.L - (by - tb.c[1]) / tb.L;
+    s += Math.hypot(dx, dy);
+  }
+  const shape = s / shared.length;
+  return {same: trans <= DEDUP_TRANS && shape <= DEDUP_SHAPE, trans, shape, shared: shared.length};
+}
+/* 同帧去重。返回 {keep:[保留的框，原顺序], killed:[...]}；被丢的框打 __drop 标记给画面用。 */
+function dedupPoseFrame(ds){
+  const keep = [], killed = [];
+  let nNoTorso = 0, nNoTorsoKeep = 0;
+  const n = ds.length;
+  for (let k = 0; k < n; k++) ds[k].__drop = false;
+  if (n <= 1){ return {keep: ds.slice(), killed, nNoTorso, nNoTorsoKeep}; }
+  const T = new Map();
+  for (const p of ds) T.set(p, poseTorso(p));
+  const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const order = ds.map((p, i) => i).sort((i, j) => (ds[j].score || 0) - (ds[i].score || 0));
+  for (const i of order){
+    const a = ds[i];
+    /* 没有骨架的检测（老数据 / 别的变体）无从判断 ⇒ 保留，不能因为「判不了」就整帧清空 */
+    if (!a.kpts || a.kpts.length < 17){ keep.push(i); continue; }
+    if (!T.get(a)){
+      /* 躯干算不出 ⇒ 与同帧**任何框**的包含度都 < NT_CONT 才保留，否则丢弃（README 2026-12-10） */
+      const ba = a.bbox, aa = area(ba);
+      let mc = 0;
+      if (aa > 0){
+        for (const b of ds){
+          if (b === a) continue;
+          const bb = b.bbox;
+          const ix = Math.max(0, Math.min(ba[2], bb[2]) - Math.max(ba[0], bb[0]));
+          const iy = Math.max(0, Math.min(ba[3], bb[3]) - Math.max(ba[1], bb[1]));
+          if (ix <= 0 || iy <= 0) continue;
+          mc = Math.max(mc, (ix * iy) / Math.min(aa, area(bb)));
+        }
+      }
+      if (mc >= NT_CONT){ a.__drop = true; nNoTorso++; killed.push(a); }
+      else { nNoTorsoKeep++; keep.push(i); }
+      continue;
+    }
+    const ba = a.bbox, aa = area(ba);
+    if (aa <= 0){ a.__drop = true; killed.push(a); continue; }
+    let hit = false;
+    for (const j of keep){
+      const b = ds[j], bb = b.bbox;
+      const ix = Math.max(0, Math.min(ba[2], bb[2]) - Math.max(ba[0], bb[0]));
+      const iy = Math.max(0, Math.min(ba[3], bb[3]) - Math.max(ba[1], bb[1]));
+      if (ix <= 0 || iy <= 0) continue;
+      if ((ix * iy) / Math.min(aa, area(bb)) <= DEDUP_CONT) continue;
+      const r = poseSkelSame(a, b, T.get(a), T.get(b));
+      if (!r || !r.same) continue;
+      hit = true; break;
+    }
+    if (hit){ a.__drop = true; killed.push(a); } else keep.push(i);
+  }
+  keep.sort((x, y) => x - y);
+  return {keep: keep.map(i => ds[i]), killed, nNoTorso, nNoTorsoKeep};
+}
+/* 候选脚点：两踝可信 ⇒ v3 口径（框底 − 半踝高差）；踝缺失 ⇒ 用骨架估全框人形的框底线。 */
+function poseFootOf(p, tor){
+  const b = p.bbox, kp = p.kpts;
+  let tx = (b[0] + b[2]) / 2;
+  if (kp && kp.length >= 17){
+    let s = 0, m = 0;
+    for (const i of [5, 6, 11, 12]) if (kp[i][2] >= 0.2){ s += kp[i][0]; m++; }
+    if (m >= 2) tx = s / m;
+  }
+  if (kp && kp.length >= 17 && kp[15][2] >= 0.2 && kp[16][2] >= 0.2){
+    const a = Math.abs(kp[15][1] - kp[16][1]) / 2;
+    return {ix: tx, iy: b[3] - a, src: 'ankle'};
+  }
+  if (tor) return {ix: tx, iy: (tor.sh[1] + FOOT_TORSO_K * tor.L) / 360, src: 'est'};
+  return {ix: tx, iy: b[3], src: 'box'};
+}
 function trackRows(rows, measureOf, relink){
   const MAX_STEP = 0.40, MAX_GAP = 8, MAX_GAP_OCC = 30;
   /* ★ 2026-12-07 用户要求：追踪号严禁复用（一次运行里只能单调增）。
-     原来距离门限按 min(gap, MAX_GAP=8) 放大，被遮挡时 gap 还能放宽到 30 帧
-     ⇒ 允许 3.25 m 的「瞬移」，#23 就是这样从远端粉色人被接到网前另一个人身上。
-     现在：遮挡只放宽**时间**，不放宽**距离** —— 距离一律按 min(gap, GAP_DIST_CAP) 算。 */
+     遮挡只放宽**时间**，不放宽**距离** —— 距离一律按 min(gap, GAP_DIST_CAP) 算。 */
   const GAP_DIST_CAP = 3;                 /* 0.40×3+0.05 = 1.25 m，超过就不认是同一个人 */
+  /* ★ 新轨迹的出生分数门：低于它的框不许开新号（只能去挂已有号）。
+     0.35 是实测拐点：号 45→30、短命号大幅减少，代价 0.3% 的低分碎片框拿不到号。 */
+  const BIRTH_MIN_SCORE = 0.35;
+  /* 概率项权重：代价单位是米，0.05 米 ≈ 一个拳头的偏置。实测 0/0.05/0.1/0.25 四档结果
+     完全一样 —— 物理极限门内每条轨迹几乎只有一个候选点，概率根本没机会翻盘。
+     保留它只为将来门放宽时别退化成「纯距离」。 */
+  const PROB_W = 0.05;
+  /* 量测噪声容差（像素）：脚点 y 是从框底/踝推出来的，模型抖动 2~3 px。远端 1 px
+     = 0.29 m（近端只有 0.05 m）⇒ 同一个 1.25 m 物理极限门，在远端等效只有 4 px，
+     2 px 抖动就断链。实测容差 1.4 px 最好；1.8 px 起会出一次 cici/吴 换人（1246 帧），
+     所以这里写死 1.4，不要再放大。 */
+  const GATE_PX = 1.4;
   const active = [];
   const retired = new Set();              /* 已退役的追踪号：永不再分配、也不许复活 */
-  let nextId = 1;
+  let nextId = 1, nDedup = 0, nNoTorso = 0, nNoTorsoKeep = 0;
   const out = [], foot = [];
-  let nRelink = 0;
+  let nRelink = 0, nBirthBlocked = 0;
   /* 帧率从数据里读（相邻两行的时间差），不写死 30。 */
   let fps = 30;
   for (let i = 1; i < rows.length && i < 200; i++){
@@ -2200,14 +2354,33 @@ function trackRows(rows, measureOf, relink){
     return MAX_GAP;
   };
   for (let i = 0; i < rows.length; i++){
-    const t = rows[i][0], boxes = rows[i][1] || [];
+    const t = rows[i][0], all = rows[i][1] || [];
+    const dd = dedupPoseFrame(all);
+    nDedup += dd.killed.length;
+    nNoTorso += dd.nNoTorso;
+    nNoTorsoKeep += dd.nNoTorsoKeep;
+    const boxes = dd.keep;
     const infos = [];
     for (const p of boxes){
       const m = measureOf(p);
       if (!m) continue;
-      infos.push({p, f: m.f, w: m.w, h: m.h, ix: m.ix, iy: m.iy, box: m.box});
+      const tor = poseTorso(p);
+      const fp = poseFootOf(p, tor);
+      infos.push({p, f: m.f, w: m.w, h: m.h, ix: fp.ix, iy: fp.iy, box: m.box,
+                  mpp: m.mpp || 0, src: fp.src,
+                  score: p.score == null ? 0.5 : p.score});
     }
-    for (const tr of active) kfPredict(tr.kf);
+    /* tri 预测：最后两个观测连直线外推（用户 12-09：先用 tri 做默认，别在预测上花力气） */
+    for (const tr of active){
+      const gap = i - tr.last;
+      let vx = 0, vy = 0;
+      if (tr.z2 && tr.f2 != null && tr.last > tr.f2){
+        const d = tr.last - tr.f2;
+        vx = (tr.z[0] - tr.z2[0]) / d;
+        vy = (tr.z[1] - tr.z2[1]) / d;
+      }
+      tr.pred = [tr.z[0] + vx * gap, tr.z[1] + vy * gap];
+    }
     const activeNow = active.filter(tr => i - tr.last <= gapLimitFor(tr, infos));
     const used = new Array(infos.length).fill(false);
     const cur = [];
@@ -2226,12 +2399,13 @@ function trackRows(rows, measureOf, relink){
             const step = Math.hypot(it.f[0] - tr.z[0], it.f[1] - tr.z[1]);
             const sizeOk = 0.5 <= (it.w + 1) / (tr.w + 1) <= 2.0 &&
                            0.5 <= (it.h + 1) / (tr.h + 1) <= 2.0;
-            if (step > MAX_STEP * gl + 0.05 || !sizeOk){
+            const gate = MAX_STEP * gl + 0.05 + GATE_PX * it.mpp;
+            if (step > gate || !sizeOk){
               C[r][c] = BIG;
             } else {
-              const [y, S, d2] = kfInnovate(tr.kf, it.f);
-              C[r][c] = Math.sqrt(d2) + 0.2 * step;
-              pinfo[r][c] = {step, gap, y, S};
+              C[r][c] = Math.hypot(it.f[0] - tr.pred[0], it.f[1] - tr.pred[1]) +
+                        PROB_W * (1 - it.score);
+              pinfo[r][c] = {step, gap};
             }
           } else if (r < nT || c < nD){
             C[r][c] = UNMATCH;
@@ -2246,9 +2420,16 @@ function trackRows(rows, measureOf, relink){
         if (!pc) continue;
         const tr = activeNow[r], it = infos[c];
         used[c] = true;
-        kfUpdate(tr.kf, pc.y, pc.S);
+        /* 修正脚点：预测与实测折中。落盘给下游用（球落/击球判定读的是位置，不是框）。 */
+        it.p.__cor = [tr.pred[0] + COR_BETA * (it.f[0] - tr.pred[0]),
+                      tr.pred[1] + COR_BETA * (it.f[1] - tr.pred[1])];
+        it.p.__fsrc = it.src;
+        tr.z2 = tr.z; tr.f2 = tr.last;
         tr.z = it.f; tr.w = it.w; tr.h = it.h; tr.last = i; tr.box = it.box;
-        const viol = pc.step > MAX_STEP * pc.gap + 1e-9;
+        /* ★ 红点判据与配对硬门统一（2026-12-08）：同一个阈值、两种用途。
+           正常配对能通过硬门 ⇒ step 一定 ≤ 门限 ⇒ 不会亮；只有「物理极限重连」
+           这种硬接上的跳变才亮（下面 relink 分支标 true）。 */
+        const viol = pc.step > MAX_STEP * Math.min(pc.gap, GAP_DIST_CAP) + 0.05 + 1e-9;
         if (viol) nViol++;
         maxStep = Math.max(maxStep, pc.step / pc.gap);
         cur.push([tr.id, it.ix, it.iy, viol, it.p]);
@@ -2277,18 +2458,27 @@ function trackRows(rows, measureOf, relink){
         if (cands.length === 1) link = cands[0].tr;
       }
       if (link){
-        /* 接回原追踪号：卡尔曼按新位置重置（跳变是噪声不是运动），
+        /* 接回原追踪号：位置按新检测重置（跳变是噪声不是运动），
            避免把假速度带进下一帧。 */
-        link.kf = kfNew(it.f[0], it.f[1]);
+        link.z2 = link.z; link.f2 = link.last;
         link.z = it.f; link.w = it.w; link.h = it.h; link.last = i; link.box = it.box;
+        link.pred = it.f;
         used[j] = true;
         nRelink++;
-        cur.push([link.id, it.ix, it.iy, false, it.p]);
+        it.p.__cor = it.f.slice();
+        it.p.__fsrc = it.src;
+        /* 重连本来就是「跳变超相邻帧物理极限」才接的，所以按统一后的判据它必然亮红点：
+           红点的含义 = 这一帧的配对靠物理极限重连硬接，不是正常关联。 */
+        nViol++;
+        cur.push([link.id, it.ix, it.iy, true, it.p]);
         continue;
       }
+      if (it.score < BIRTH_MIN_SCORE){ nBirthBlocked++; continue; }
       /* 追踪号单调增：nextId 只在分配新轨迹时 +1，重连/关联都只沿用仍在 active 的号 */
-      const tr = {id: nextId++, kf: kfNew(it.f[0], it.f[1]), z: it.f,
-                  w: it.w, h: it.h, last: i, box: it.box};
+      const tr = {id: nextId++, z: it.f, z2: null, f2: null,
+                  w: it.w, h: it.h, last: i, box: it.box, pred: it.f};
+      it.p.__cor = it.f.slice();
+      it.p.__fsrc = it.src;
       active.push(tr);
       cur.push([tr.id, it.ix, it.iy, false, it.p]);
     }
@@ -2300,7 +2490,8 @@ function trackRows(rows, measureOf, relink){
     }
     out.push([t, cur]); foot.push([t, maxStep, nViol]);
   }
-  return {tracks: out, foot, nRelink, nIds: nextId - 1, nRetired: retired.size};
+  return {tracks: out, foot, nRelink, nIds: nextId - 1, nRetired: retired.size,
+          nDedup, nNoTorso, nNoTorsoKeep, nBirthBlocked};
 }
 /* 第二步实验变体的脚点追踪：每个变体各算一套，互不混用（脚点口径同 footPtOf）。 */
 function ensureVariantTracks(key){
@@ -2312,12 +2503,17 @@ function ensureVariantTracks(key){
   const measure = p => {
     const b = p && p.bbox;
     if (!b || b.length < 4) return null;
-    const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
-    const ix = ft[0], iy = ft[1];
+    /* 脚点口径见 poseFootOf：踝可见走 v3，踝缺失用骨架估全框人形的框底线。
+       这里顺带算出「当地 1 px 等于几米」（mpp），给物理极限门折噪声用。 */
+    const ft = poseFootOf(p, poseTorso(p));
+    const ix = ft.ix, iy = ft.iy;
     const q = applyH(Hi, ix, iy);
     if (!q || !isFinite(q[0]) || !isFinite(q[1])) return null;
     if (q[0] < -12 || q[0] > 18 || q[1] < -12 || q[1] > 26) return null;
-    return {f: q, w: (b[2] - b[0]) * 640, h: (b[3] - b[1]) * 360, ix, iy,
+    const qy = applyH(Hi, ix, Math.min(1, iy + 1 / 360));
+    const mpp = (qy && isFinite(qy[0]) && isFinite(qy[1]))
+      ? Math.hypot(q[0] - qy[0], q[1] - qy[1]) : 0;
+    return {f: q, w: (b[2] - b[0]) * 640, h: (b[3] - b[1]) * 360, ix, iy, mpp,
             box: [b[0], b[1], b[2], b[3]]};
   };
   const r = trackRows(rows, measure, true);
@@ -2513,7 +2709,8 @@ function footFixTracks(key){
     for (const e of (row[1] || [])){
       const p = e[4] || {};
       const b = p.bbox; if (!b || b.length < 4) continue;
-      const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
+      /* 用追踪器当帧实际用的那个脚点（e[1],e[2]）：踝缺失时是骨架估的框底线 */
+      const ft = [e[1], e[2]];
       const g = applyH(Hi, ft[0], ft[1]);
       if (!g || !isFinite(g[0]) || !isFinite(g[1])) continue;
       const kp = p.kpts || [];
@@ -2610,9 +2807,33 @@ async function dumpOne(key){
     for (const e of cur){
       const p = e[4] || {};
       dets.push({id: e[0], ix: e[1], iy: e[2], viol: !!e[3],
+                 /* 修正脚点（场地米制）：tri 预测与实测折中，下游判定读这个 */
+                 cx: p.__cor ? +p.__cor[0].toFixed(4) : null,
+                 cy: p.__cor ? +p.__cor[1].toFixed(4) : null,
+                 fs: p.__fsrc || '',      /* 脚点来源：ankle=踝实测 / est=骨架估框底 */
                  bbox: p.bbox, kpts: p.kpts, score: p.score});
     }
     rows.push({t, dets});
+  }
+  /* ★ 内容等价就不重写（2026-12-09）：每次刷新页面都会走一遍 ensureVariantTracks →
+     dumpPoseTracks，而缩略图索引的「是否旧版」判据是「index.json 比轨迹文件新」。
+     重写一个字节都没变的文件会把 mtime 顶上去 ⇒ 顶栏立刻红字「编号全变了，别标」，
+     逼用户白跑一次 3 分钟的缩略图重建。所以先问服务端磁盘那份的号数/框数，
+     和本页算出来的一致就跳过。 */
+  {
+    const ids = new Set();
+    let nDet = 0;
+    for (const r of rows) for (const d of r.dets){ ids.add(d.id); nDet++; }
+    try{
+      const st = await (await fetch('/api/idlabel/status?variant=' + encodeURIComponent(key),
+                                     {cache: 'no-store'})).json();
+      if (st && st.ok && st.same !== false && st.now &&
+          st.now.n_ids === ids.size && st.now.n_det === nDet){
+        console.log('[轨迹落盘] ' + key + ' 磁盘上已是同一版（' + ids.size + ' 号 / '
+                    + nDet + ' 框），跳过重写');
+        return null;
+      }
+    }catch(e){ /* 查询失败就照旧落盘 */ }
   }
   try{
     const j = await (await fetch('/api/pose_tracks/dump', {
@@ -2780,6 +3001,65 @@ function drawFootTrail(w, h, rows, idx, entry, color){
     dbgCtx.strokeStyle = '#000'; dbgCtx.lineWidth = 1.2; dbgCtx.stroke();
   }
 }
+/* 每个追踪号「第一次出现」的时刻（视频本地秒）。
+   tracks 形状是 [[t, [[id, ix, iy, inside, p], ...]], ...]，号单调增、且一条轨迹只属于
+   自己那一段（断点就换新号）⇒ 第一次撞见这个号的那一行就是它登场的时刻。
+   结果缓存在 tr 上：换视频 / 重算轨迹会换掉 tr 对象，缓存跟着作废，不用手动清。 */
+function trackFirstSeen(tr){
+  if (tr._firstSeen) return tr._firstSeen;
+  const m = new Map();
+  for (const row of (tr.tracks || [])){
+    for (const e of (row[1] || [])){
+      const id = String(e[0]);
+      if (!m.has(id)) m.set(id, +row[0]);
+    }
+  }
+  tr._firstSeen = m;
+  return m;
+}
+/* 新号登场闪电（用户 2026-12-09 要求）：
+   多边形按 0~1 归一化，再按矩形宽、高**各自拉伸**，铺满给定矩形；
+   起始完全不透明，1 秒内线性淡到全透明。
+   ★ 严格放在框内（用户 18:2x 指出闪电压出框外）：不能用 stroke 画轮廓 ——
+     stroke 有一半在路径外侧，miter 尖角还会顶出去一大截，远人的窄框上直接压到框线外。
+     现在轮廓也走 fill：深色实心铺到「框线内侧」，黄色主体用同一多边形再内缩一圈。
+     顶点的凸包都在矩形内 ⇒ 整个闪电必然在框内，不会越界一个像素。
+   ★ 颜色不用框的黄色：框本身可能就是 #fbbf24（TRACK_COLORS），黄底黄闪电看不清。
+     亮黄闪电 + 深色轮廓，青/蓝/黄各种框色上都能读出来。 */
+function drawNewIdBolt(x1, y1, x2, y2, alpha){
+  const w = x2 - x1, h = y2 - y1;
+  if (!(w > 8) || !(h > 8) || !(alpha > 0.01)) return;
+  /* 归一化闪电：顶 → 左下 → 折回 → 底尖 → 右上 → 回中上，横向占满 0~1、纵向占满 0~1 */
+  const P = [[0.60, 0.00], [0.00, 0.52], [0.40, 0.52],
+             [0.30, 1.00], [1.00, 0.44], [0.58, 0.44]];
+  const bolt = (ax1, ay1, ax2, ay2) => {
+    const aw = ax2 - ax1, ah = ay2 - ay1;
+    dbgCtx.beginPath();
+    dbgCtx.moveTo(ax1 + P[0][0] * aw, ay1 + P[0][1] * ah);
+    for (let k = 1; k < P.length; k++) dbgCtx.lineTo(ax1 + P[k][0] * aw, ay1 + P[k][1] * ah);
+    dbgCtx.closePath();
+  };
+  dbgCtx.save();
+  dbgCtx.globalAlpha = Math.min(1, alpha);
+  /* 框线画在 x1/y1 这条边上（宽 1.5 或 3 px，一半压在框内）→ 留 1.5 px 让位，
+     这样闪电最外沿正好齐着框线的内沿，既「撑满」又一点不越界。 */
+  const pad = 1.5;
+  const ix1 = x1 + pad, iy1 = y1 + pad, ix2 = x2 - pad, iy2 = y2 - pad;
+  if (!(ix2 - ix1 > 4) || !(iy2 - iy1 > 4)){ dbgCtx.restore(); return; }
+  const ow = Math.min(3, Math.max(0.8, Math.min(w, h) * 0.07));   /* 深色轮廓厚度 */
+  const jx1 = ix1 + ow, jy1 = iy1 + ow, jx2 = ix2 - ow, jy2 = iy2 - ow;
+  if (!(jx2 - jx1 > 2) || !(jy2 - jy1 > 2)){
+    /* 框太窄（远人 / 半身框），轮廓一画就没剩多少肉：只铺黄色 */
+    bolt(ix1, iy1, ix2, iy2);
+    dbgCtx.fillStyle = '#ffd60a'; dbgCtx.fill();
+    dbgCtx.restore(); return;
+  }
+  bolt(ix1, iy1, ix2, iy2);
+  dbgCtx.fillStyle = 'rgba(6,10,14,.85)'; dbgCtx.fill();
+  bolt(jx1, jy1, jx2, jy2);
+  dbgCtx.fillStyle = '#ffd60a'; dbgCtx.fill();
+  dbgCtx.restore();
+}
 /* 姿态实验：选中某个变体时，同时画它自己的人形框、骨架和脚点轨迹。 */
 function drawPoseExp(w, h){
   if (!D.pexp || !D.pexp.people) return;
@@ -2798,18 +3078,24 @@ function drawPoseExp(w, h){
     const tr = ensureVariantTracks(m.key);
     const ti = tr ? rowIndexAt(tr.tracks, t) : -1;
     const cur = ti >= 0 ? (tr.tracks[ti][1] || []) : [];
+    const firstSeen = tr ? trackFirstSeen(tr) : null;   /* 每个号第一次出现的时刻 */
     for (const p of (row[1] || [])){
       const b = p.bbox || [];
       if (b.length < 4) continue;
+      /* 同帧去重丢掉的重复框：不画（用户 12-09：重复框连号都不该有，画出来只会误导） */
+      if (p.__drop) continue;
       const kp = [];
       for (const q of (p.kpts || [])) kp.push(q[0], q[1], q[2]);
       if (kp.length < 51) continue;
-      const ft = footPtOf(p) || [(b[0] + b[2]) / 2, b[3]];
+      const e0 = cur.find(q => q[4] === p);
+      /* 脚点跟追踪器用的那一个走（踝缺失时是骨架估出来的，不是框底） */
+      const ft = e0 ? [e0[1], e0[2]]
+                    : (footPtOf(p) || [(b[0] + b[2]) / 2, b[3]]);
       const fx = ft[0], fy = ft[1];
       const inside = ground ? pointInPoly([fx, fy], ground) : null;
       const dist = ground ? signedDistPoly([fx, fy], ground) : 0;
       const prob = ground ? 1 / (1 + Math.exp(-dist / 0.012)) : null;
-      const e = cur.find(q => q[4] === p);
+      const e = e0;
       const color = e ? TRACK_COLORS[(e[0] - 1 + i * 5) % TRACK_COLORS.length] : m.color;
       if (e) drawFootTrail(w, h, tr.tracks, ti, e, color);
       const x1 = b[0] * w, y1 = b[1] * h, x2 = b[2] * w, y2 = b[3] * h;
@@ -2833,6 +3119,15 @@ function drawPoseExp(w, h){
       /* 脚点修正叠加改由 drawFootFixOverlay 独立通道负责（不依赖本轨道开关） */
       drawSkeleton(w, h, null, kp, color);
       dbgCtx.globalAlpha = 1;
+      /* ★ 新追踪号登场：这个号第一次出现后的 1 秒内，在它**当前这一帧的框**里画闪电
+         （闪电跟着人走，不是钉在首帧的位置上），透明度从 1 线性降到 0。
+         ★ 按视频时间算，不按墙上时钟：暂停在首帧就一直是满不透明，拖到 1 秒后不再出现；
+           拖动/跳帧经过别的号的中间段也不会误闪。 */
+      if (e && firstSeen){
+        const t0 = firstSeen.get(String(e[0]));
+        if (t0 != null && t >= t0 - 1e-6 && t < t0 + 1)
+          drawNewIdBolt(x1, y1, x2, y2, 1 - (t - t0));
+      }
       dbgCtx.font = 'bold 16px "Segoe UI",sans-serif';
       dbgCtx.textBaseline = 'bottom';
       dbgCtx.fillStyle = color;
@@ -2846,8 +3141,33 @@ async function ensurePoseExp(){
   if (D.pexp || _pexpLoading) return;
   _pexpLoading = true;
   try{
-    const j = await (await fetch('/api/pose_exp')).json();
-    if (!j.ok){ toast(j.error || '没有姿态实验数据'); return; }
+    /* ★ 2026-12-10：优先读「人形检测」扫出来的、这一条视频自己的结果（按视频分文件）；
+       没有再退回离线实验那份全局文件（它不按视频分，靠 video 字段校验）。 */
+    let j = null;
+    if (D.path){
+      try{
+        const s = await (await fetch(apiUrl('/api/pose_scan/data'))).json();
+        if (s && s.ok) j = s;
+      }catch(e){}
+    }
+    if (!j){
+      try{ j = await (await fetch('/api/pose_exp')).json(); }
+      catch(e){ j = {ok: false, error: e.message}; }
+    }
+    if (!j || !j.ok){ toast((j && j.error) || '没有姿态实验数据'); return; }
+    /* ★ 一致性校验：pose_exp_results.json 是 pose_exp.py 离线对**某一条视频**算的
+       （文件里带 video / t0 / t1），后端只是原样转发。换了视频还照画，就会把
+       annot.mp4 的人形框和脚点当成当前视频的结果 —— 看起来像「没机标却有数据」。 */
+    const base = s => String(s || '').split(/[\\/]/).pop().toLowerCase();
+    if (j.video && base(j.video) !== base(D.path || '')){
+      D.pexp = null;
+      D.pexpFailed = true;
+      D.pexpWhy = '数据来自 ' + j.video + '，非本视频';
+      toast('这 6 条姿态 / 脚点轨道的数据是 ' + j.video + ' 的离线实验结果，'
+            + '不是当前视频的检测结果，已隐藏。', 8000);
+      draw(); drawDbgOverlay();
+      return;
+    }
     D.pexp = j;
     D.pexpWrist = null;
     D.vtracks = {};
