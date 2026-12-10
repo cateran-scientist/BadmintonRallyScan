@@ -160,8 +160,16 @@
   #scan i{display:block;height:100%;width:0;background:var(--warn)}
   #scanBadge{position:absolute;right:12px;top:12px;padding:5px 10px;border-radius:6px;
              background:rgba(0,0,0,.7);border:1px solid #3a4552;font-size:12px;color:#e8c547;display:none}
-  #tlbox{flex:none;background:var(--panel);border-top:1px solid var(--line);padding:6px 12px 8px}
-  #tlhead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:var(--dim);font-size:12px;padding:0 2px 4px}
+  /* ★ 轨道全展开时（机标~频谱 + 身份标注）画布能有 800+ px，会把画面区挤成 0 ——
+     #stage 一变成 0，视频就停在旧尺寸上压在轨道上面。所以给时间轴封个顶：
+     最多占 #left 的 70%，且至少给画面区留 240 px；超出的部分在框内上下滚。
+     （Shift + 滚轮 = 滚时间轴；普通滚轮仍是缩放，见 cv 的 wheel 处理） */
+  #tlbox{flex:none;background:var(--panel);border-top:1px solid var(--line);padding:6px 12px 8px;
+         max-height:max(200px,min(70%,calc(100% - 240px)));overflow-y:auto;overflow-x:hidden;
+         overscroll-behavior:contain}
+  /* 时间轴框内滚动时，标题栏（折叠按钮 + 图例）钉在顶上，别跟着滚出视野 */
+  #tlhead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;color:var(--dim);font-size:12px;padding:0 2px 4px;
+          position:sticky;top:0;z-index:3;background:var(--panel)}
   .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
   #tlhead .lg-evt{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
   #tlhead .lg-evt svg{width:9px;height:11px;flex:none}
@@ -1152,11 +1160,19 @@ function syncVolIcon(){
     }
   }
 }
-/* 记住音量与静音状态（localStorage，跨视频、跨刷新生效） */
+/* ---------- 界面偏好：只留内存，不写浏览器 ----------
+   2026-12-10 用户拍板：没打开项目的时候就该是默认值，值从项目文件的 ui 里来。
+   所以这里一律不碰 localStorage —— 内存里记着，本次页面有效，刷新回默认。
+   （12-09 事故同源教训：任何「浏览器副本」迟早会和磁盘正本打架。） */
+const UIM = Object.create(null);
+function uiGet(k){ return (k in UIM) ? UIM[k] : null; }
+function uiSet(k, v){ UIM[k] = String(v); }
+function uiDel(k){ delete UIM[k]; }
+/* 音量与静音：只在内存里记；开着项目时另存进项目文件的 ui（saveVolState 里 saveUISoon） */
 function saveVolState(){
   try{
-    localStorage.setItem('tl.volume', String(video.volume));
-    localStorage.setItem('tl.muted', D.userMuted ? '1' : '0');
+    uiSet('tl.volume', String(video.volume));
+    uiSet('tl.muted', D.userMuted ? '1' : '0');
   }catch(_){}
   saveUISoon(600);          // 音量 / 静音也进项目文件
 }
@@ -1354,7 +1370,7 @@ function setRate(rate){
     toast('这个浏览器最慢只能到 ' + applied + '×', 3000);
     rate = applied; D.rate = applied;
   }
-  try{ localStorage.setItem('tl.rate', String(rate)); }catch(_){}
+  try{ uiSet('tl.rate', String(rate)); }catch(_){}
   saveUISoon(600);                     // 速度也进项目文件
   // 只有勾选「保音高」才做音高保持：≥0.5× 用浏览器自带（可用），
   // 0.25× 用服务端生成的 rubberband 慢放音轨（浏览器自带在 4× 拉伸下会吞样本）。
@@ -1543,14 +1559,14 @@ document.querySelectorAll('.vb-pop.speedpop button').forEach(b => {
 /* 「保音高」开关：勾选=保持音高（0.25× 走慢放音轨）；取消=允许降调（视频原声） */
 $('pitchChk').onchange = e => {
   D.preservePitch = e.target.checked;
-  try{ localStorage.setItem('tl.preservePitch', D.preservePitch ? '1' : '0'); }catch(_){}
+  try{ uiSet('tl.preservePitch', D.preservePitch ? '1' : '0'); }catch(_){}
   setRate(D.rate);
 };
 /* 慢放音色切换：旧音轨先继续播，新音色生成好后再无缝换上 */
 $('slowVariant').value = D.slowVariant;
 $('slowVariant').onchange = e => {
   D.slowVariant = e.target.value;
-  try{ localStorage.setItem('tl.slowVariant', D.slowVariant); }catch(_){}
+  try{ uiSet('tl.slowVariant', D.slowVariant); }catch(_){}
   D.slowAudioReady = false; D.slowAudioBuilding = false; slowAudUrl = '';
   if (D.rate === SLOW_RATE && D.preservePitch) ensureSlowAudio();
 };
@@ -4368,16 +4384,16 @@ function snapEndpoint(g){
   if (!hit) return null;
   return {p: [hit.x / g.vw, hit.y / g.vh], kind: hit.kind, d: hit.d};
 }
-/* 「吸附」勾选：记住选择（和 debug 放大镜一样存 localStorage） */
+/* 「吸附」勾选：记住选择（和 debug 放大镜一样只存内存） */
 (function(){
   const chk = $('courtSnapChk');
   if (!chk) return;
-  try{ if (localStorage.getItem('court.snap') === '0') SNAP_CFG.on = false; }catch(_){}
+  try{ if (uiGet('court.snap') === '0') SNAP_CFG.on = false; }catch(_){}
   chk.checked = SNAP_CFG.on;
   chk.onchange = () => {
     SNAP_CFG.on = chk.checked;
     if (!SNAP_CFG.on) courtSnapInfo = '';
-    try{ localStorage.setItem('court.snap', SNAP_CFG.on ? '1' : '0'); }catch(_){}
+    try{ uiSet('court.snap', SNAP_CFG.on ? '1' : '0'); }catch(_){}
   };
 })();
 /* 放大窗位置：默认在光标「左上角」（不挡视线）。左上角超出画面区时不翻面，
@@ -4513,7 +4529,7 @@ function drawMag(clientX, clientY){
   const chk = $('magChk'), sel = $('magSel');
   if (!chk || !sel) return;
   try{
-    const o = JSON.parse(localStorage.getItem('tl.mag') || '{}');
+    const o = JSON.parse(uiGet('tl.mag') || '{}');
     MAG.on = !!o.on;
     if (+o.zoom > 0) MAG.zoom = +o.zoom;
   }catch(_){}
@@ -4521,7 +4537,7 @@ function drawMag(clientX, clientY){
   sel.value = String(MAG.zoom);
   if (sel.value !== String(MAG.zoom)) sel.value = '4';
   const saveMag = () => {
-    try{ localStorage.setItem('tl.mag', JSON.stringify({on: MAG.on, zoom: MAG.zoom})); }catch(_){}
+    try{ uiSet('tl.mag', JSON.stringify({on: MAG.on, zoom: MAG.zoom})); }catch(_){}
   };
   chk.onchange = () => {
     MAG.on = chk.checked;
@@ -5024,9 +5040,9 @@ $('roiChk').onchange = roiLayout;
 /* 记住「显示球场」「人员调试」勾选，缺省不勾选 */
 const _csc = $('courtShowChk');
 if (_csc){
-  _csc.checked = localStorage.getItem('tl.courtShow') === '1';
+  _csc.checked = uiGet('tl.courtShow') === '1';
   _csc.onchange = () => {
-    try{ localStorage.setItem('tl.courtShow', _csc.checked ? '1' : '0'); }catch(_){}
+    try{ uiSet('tl.courtShow', _csc.checked ? '1' : '0'); }catch(_){}
     roiLayout();
   };
 }
@@ -5041,7 +5057,7 @@ const POSE_ON = POSE_META.map((m, i) => i).filter(i => !POSE_META[i].off);
 const DBG = { diff: false, vhit: false, fix: [false, false, false, false], pose: [false, false] };
 function dbgAny(){ return DBG.diff || DBG.pose.some(Boolean) || DBG.fix.some(Boolean); }
 function saveDbg(){
-  try{ localStorage.setItem('tl.dbg', JSON.stringify(DBG)); }catch(_){}
+  try{ uiSet('tl.dbg', JSON.stringify(DBG)); }catch(_){}
 }
 function applyPeopleAlgo(){
   if (!dbgAny()){ dbgCv.style.display = 'none'; return; }
@@ -5068,10 +5084,10 @@ function toggleDbg(kind, idx){
   fitCanvas();
   draw();
 }
-/* 勾选状态只从 localStorage 恢复（面板里已经没有 checkbox 了） */
+/* 勾选状态只从内存恢复（刷新即默认全关；面板里已经没有 checkbox 了） */
 (function restoreDbg(){
   try{
-    const o = JSON.parse(localStorage.getItem('tl.dbg') || '{}');
+    const o = JSON.parse(uiGet('tl.dbg') || '{}');
     DBG.diff = !!o.diff;
     /* fix 兼容两种旧格式：布尔（4 条共用）→ 展开成 4 个 true；数组 → 逐条取 */
     if (Array.isArray(o.fix)) DBG.fix = FIX_MODES.map((_, k) => !!o.fix[k]);
@@ -5383,11 +5399,11 @@ function setManMode(on){
   const cb = $('manMode'), wrap = $('manModeWrap');
   if (cb) cb.checked = D.showMan;
   if (wrap) wrap.classList.toggle('on', D.showMan);
-  fitCanvas();                  // 人标轨道出现/消失会改变画布高度（频谱贴底）
+  reflowStage();                // 人标轨道出现/消失会改变画布高度 → 画面区跟着让位
 }
 $('manMode').onchange = e => {
   if (e.target.checked && !D.path){ e.target.checked = false; return toast('先打开视频'); }
-  try{ localStorage.setItem('tl.manMode', e.target.checked ? '1' : '0'); }catch(_){}
+  try{ uiSet('tl.manMode', e.target.checked ? '1' : '0'); }catch(_){}
   setManMode(e.target.checked);
 };
 
@@ -5526,11 +5542,7 @@ function saveManual(forceKeys){
   // forceKeys：需要豁免「骤降保护」的类别（数组，如 ['landings']）。
   // 清空某一类时只豁免那一类，免得标签页一旧就连别的标注一起覆盖回去。
   if (!D.path) return;
-  // 三个鞋声/脚步轨道先存一份到浏览器：后端还没重启时也能跨刷新保留
-  try{
-    localStorage.setItem('tn_marks:' + D.path, JSON.stringify(
-      {shoe_cont: D.shoeC, shoe_burst: D.shoeB, footstep: D.foot}));
-  }catch(e){}
+  if (readonlyBlocked('标注')) return;          // 只读项目：不提交，也不假装存了
   fetch('/api/manual', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({path: D.path,
                            manual: D.manual, hits: D.mhits, neg_hits: D.nhits,
@@ -5917,7 +5929,7 @@ function applyOpen(j){
   _racketOn.man = null; _racketOn.auto = null;   // 换视频后允许同一时刻重新闪
   // 「人标」模式记住上次选择：勾着就保持勾着
   let manSaved = false;
-  try{ manSaved = localStorage.getItem('tl.manMode') === '1'; }catch(_){}
+  try{ manSaved = uiGet('tl.manMode') === '1'; }catch(_){}
   setManMode(manSaved);
   $('empty').style.display = 'none';
   // 恢复「当前列表 / 当前视频」的记忆；从未播放过时缺省情况 1（整个视频）
@@ -6596,12 +6608,12 @@ function playBatchCurrent(){
 }
 
 /* ---------- 当前列表 / 当前视频的记忆 ----------
-   按视频路径存到 localStorage；当前进度本身已由服务端 app_state 记忆。
+   按视频路径记在内存里（刷新即弃）；当前进度本身已由服务端 app_state 记忆。
    下次打开同一视频时恢复列表、当前视频下标与播放位置；
    从未播放过（或记录已失效）时缺省情况 1：当前列表 = 整个视频。 */
 const CUR_STATE_KEY = 'tl.curState.v1';
 function loadCurMap(){
-  try{ return JSON.parse(localStorage.getItem(CUR_STATE_KEY) || '{}') || {}; }
+  try{ return JSON.parse(uiGet(CUR_STATE_KEY) || '{}') || {}; }
   catch(_){ return {}; }
 }
 function saveCurState(){
@@ -6612,7 +6624,7 @@ function saveCurState(){
       kind: D.curKind, i: D.curI,
       list: D.curList.map(g => [+(+g.start).toFixed(2), +(+g.end).toFixed(2), g._whole ? 1 : 0])
     };
-    localStorage.setItem(CUR_STATE_KEY, JSON.stringify(m));
+    uiSet(CUR_STATE_KEY, JSON.stringify(m));
   }catch(_){}
 }
 function restoreCurState(t){
@@ -7217,7 +7229,7 @@ function clockStart(tt){
   D.clk.t = Math.max(r[0], Math.min(r[1] - 1e-3, (tt == null) ? phNow() : tt));
   D.ph = D.clk.t;
   D.clk.on = true; D.clk.wall = performance.now(); D.clk.rep = 0;
-  lockLayout(); applyLayout();
+  applyLayout();                    // 按起点播放头重排（不再「锁定一套」）
   syncTracks(true);
   driveMain(true);
   syncPlayBtn();
@@ -7398,7 +7410,6 @@ function setTracks(list, j){
   if (!(t0.w > 0)) t0.w = main.w;
   if (!(t0.h > 0)) t0.h = main.h;
   D.tracks = out.filter((tr, i) => i === 0 || (tr.path && tr.name));
-  D.layoutLock = null;
   D.tdrag = null;
   D.treorder = null;
   clockStop();                       // 换项目：旧的播放接管要松开
@@ -7423,6 +7434,7 @@ function saveTracksSoon(delay){
   clearTimeout(trSaveT);
   trSaveT = setTimeout(() => {
     if (!D.path) return;
+    if (readonlyBlocked('轨道改动')) return;
     fetch('/api/state', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({path: D.path, tracks: tracksPayload()})})
       .then(saveThen).catch(() => {});
@@ -7586,12 +7598,23 @@ function applyLayout(){
      以前这里减掉了播放条高度，画面就止步于播放条上方，看着像「控件排在所有画面下面」。 */
   const aw = Math.max(80, vw0 - 8), ah = Math.max(60, vh0 - 8);
   const tt = phNow();
-  let parts = [];
-  if (D.layoutLock && D.layoutLock.length){
-    parts = D.layoutLock.map(i => ({i, tr: D.tracks[i]})).filter(p => p.tr && p.tr.on);
-  }
+  /* ★★ 排版只按「播放头此刻真能看到的轨道」算（2026-12-08 用户定规格）。
+     以前这里先查 D.layoutLock（播放起点锁死的那一套，播完不再变），两个后果：
+       ① 连续播放跨过轨道首/尾时画面不换：第一视频 10:00 结束后仍按两格排，
+          它的最后一帧一直占着格子；
+       ② 暂停后点进度条 / 点时间轴，画面要等下次播放才换（用户报的
+          「点暂停再播放就能正常排版」就是 clockStart 里重新 lock 了一次）。
+     现在锁机制整个去掉：播放、暂停、seek、拖轨、勾选全走同一个判据，
+     轨道出现/消失的瞬间（每 200 ms 一次重排）立刻跟着换。 */
+  let parts = D.tracks.map((tr, i) => ({i, tr})).filter(p => trackVisibleAt(p.tr, tt));
   if (!parts.length){
-    parts = D.tracks.map((tr, i) => ({i, tr})).filter(p => trackVisibleAt(p.tr, tt));
+    /* 播放头正好停在「最后一条轨道的最后一帧」时，严格的半开区间 [offset, offset+dur)
+       会把它判成不可见，接着掉进下面的「主视频撑住」分支 —— 收尾那一刻忽然闪出
+       第一视频的旧画面。时间轴右端就是这条轨道的结尾，这里补一次闭区间判定。 */
+    parts = D.tracks.map((tr, i) => ({i, tr})).filter(p => {
+      const o = +p.tr.offset || 0;
+      return p.tr.on && p.tr.dur > 0 && tt >= o - 1e-6 && tt <= o + p.tr.dur + 1e-6;
+    });
   }
   if (!parts.length){
     /* 一条都不可见，有两种情况，别混为一谈：
@@ -7705,12 +7728,6 @@ function tickTracks(force){
     _lastLayoutAt = now;
     applyLayout();
   }
-}
-function lockLayout(){
-  if (!D.tracks.length) return;
-  const tt = phNow();
-  D.layoutLock = D.tracks.map((tr, i) => i).filter(i => trackVisibleAt(D.tracks[i], tt));
-  if (!D.layoutLock.length) D.layoutLock = [0];
 }
 
 /* ---------- 时间轴缩略图 ----------
@@ -8257,7 +8274,6 @@ async function trackPick(){
     token: j.token || '', aud: j.video.has_audio !== false, courts: []
   };
   D.tracks.push(tr);
-  D.layoutLock = null;            // 新轨立刻参与排版（不用等播一次）
   syncTrackEls();
   fitCanvas();
   clampView();                    // 时间轴范围要跟着扩（副机位可能比第一视频长很多）
@@ -8280,7 +8296,6 @@ async function trackRemove(i){
     if (!confirm('删除轨道「' + tr.name + '」？\n\n视频文件不会删，只从项目里移除这条轨道。' +
                  (cs ? '\n这条轨道上的 ' + cs + ' 个场地标定会一起删掉。' : ''))) return;
     D.tracks.splice(i, 1);
-    D.layoutLock = null;
     if ((D.courtTrack || 0) >= D.tracks.length) D.courtTrack = 0;
     if (D.courtPick && D.courtPick.i >= D.tracks.length) D.courtPick = {i: 0, k: -1};
     syncTrackEls();
@@ -8483,7 +8498,7 @@ function deleteCourtAt(i, k){
 }
 
 /* ---------- 时间轴 ---------- */
-let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
+let W = 0, H = 0, hoverX = null, hoverY = null, dragging = false, dragX = 0, dragV0 = 0, dragBtn = 0;   // dragBtn：这次平移是哪个键按下来的（0 左键 / 1 中键）
 /* 左侧留出勾选框（11px）+ 轨道名。PADL 要能放下最长的轨道名「地面活动（帧差）」（11px 字体 ≈ 88px）
    → 20（name 起点）+ 88 + 留白 = 112。
    §2026-12-08：视频轨道的勾选框缩进到 TRKX（看着像「视频」小标题下面的内容），
@@ -8950,7 +8965,14 @@ function drawComboLane(lane){
 function drawPoseExpLane(lane, i){
   const m = POSE_META[i];
   laneBg(lane, m.lane || m.label, DBG.pose[i]);
-  if (!D.pexp){ if (!_pexpLoading && !D.pexpFailed) ensurePoseExp(); return; }
+  if (!D.pexp){
+    if (!_pexpLoading && !D.pexpFailed) ensurePoseExp();
+    if (D.pexpWhy){
+      ctx.fillStyle = '#8a6a2f'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
+      ctx.fillText(D.pexpWhy, PADL + 6, lane.y + lane.h / 2);
+    }
+    return;
+  }
   const list = (D.pexp && D.pexp.people) ? (D.pexp.people[m.key] || []) : [];
   if (!list.length){
     ctx.fillStyle = '#5b6573'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
@@ -9029,7 +9051,14 @@ function drawPoseExpLane(lane, i){
 function drawFixLane(lane, k){
   const m = FIX_MODES[k];
   laneBg(lane, m.label, DBG.fix[k]);
-  if (!D.pexp){ if (!_pexpLoading && !D.pexpFailed) ensurePoseExp(); return; }
+  if (!D.pexp){
+    if (!_pexpLoading && !D.pexpFailed) ensurePoseExp();
+    if (D.pexpWhy){
+      ctx.fillStyle = '#8a6a2f'; ctx.font = '10.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
+      ctx.fillText(D.pexpWhy, PADL + 6, lane.y + lane.h / 2);
+    }
+    return;
+  }
   /* 变体：优先第一个勾选的；都没勾就用 640+320 */
   let vi = POSE_ON.find(i => DBG.pose[i]);
   if (vi === undefined) vi = POSE_ON[0];
@@ -9249,7 +9278,7 @@ function draw(){
   for (const ln of G.idl) idCacheLane(ln);
 
   // 机标轨道：机标回合（红底）+ 发球画 + 死球画 + 击球声
-  laneCached('mix', G.mix,
+  if (G.mix) laneCached('mix', G.mix,
     [D.view0, D.span, D.duration, D.auto, (D.auto || []).length,
      D.gonsets, (D.gonsets || []).length, D.gdeads, (D.gdeads || []).length,
      D.ahitsConf, (D.ahitsConf || []).length,
@@ -9267,10 +9296,10 @@ function draw(){
       [k, D.view0, D.span, D.duration, OFF0(), D.pexp, D.vtracks, D.vfix, DBG.fix[k], DBG.fix.join(), DBG.pose],
       () => drawFixLane(lane, k));
   }
-  laneCached('gdiff', G.gdiff,
+  if (G.gdiff) laneCached('gdiff', G.gdiff,
     [D.view0, D.span, D.duration, D.gdiff, (D.gdiff || []).length, DBG.diff],
     () => drawGroundLane(G.gdiff, '地面活动（帧差）', D.gdiff, '#3b82f6'));
-  laneCached('spec', G.spec,
+  if (G.spec) laneCached('spec', G.spec,
     [D.view0, D.span, D.duration, OFF0(), D.specImg, D.specDur], () => drawSpecLane(G.spec));
 
   // 机标数据轨道的进展位置（不再画随播放走的播放头）。
@@ -9423,7 +9452,6 @@ cv.addEventListener('pointerdown', e => {
           else if (c.kind === 'mute'){ toggleTrackMute(c.i); }
           else if (c.kind === 'align'){ alignOne(c.i); e.preventDefault(); return; }
           else if (c.kind === 'del'){ trackRemove(c.i); e.preventDefault(); return; }
-          D.layoutLock = null;             // 可见性变了，重新按当前时刻排版
           saveTracksSoon(60);
           applyLayout(); fitCanvas(); draw();
         }
@@ -9431,12 +9459,9 @@ cv.addEventListener('pointerdown', e => {
       }
       return;
     }
-    // 按在场地旗子上：左键给「编辑 / 删除」菜单，不要当成拖动轨道
-    if (courtFlagNear(D.tracks[th.i], x) >= 0 && e.button === 0){
-      openTrackMenu(th.i, x, tOf(x), e.clientX, e.clientY);
-      e.preventDefault();
-      return;
-    }
+    /* ★ 场地旗子上左键 = 定位播放头（2026-12-08 用户报：以前这里左键也弹菜单，不对）。
+       旗子只是「画在轨道上的图标」，不该改变轨道行的左键语义；菜单一律走右键
+       （contextmenu 里 openTrackMenu 会自己按 courtFlagNear 认出点的是哪面旗子）。 */
     /* 左键拖轨道改偏移。★ 只有勾了「编辑」才真的能拖（防止想点定位时误拖）；
        不勾时照样建 D.tdrag，但打上 lock —— pointerup 里「单击定位」那条路照旧走。 */
     D.tdrag = {i: th.i, x0: e.clientX, off0: +D.tracks[th.i].offset || 0, moved: 0,
@@ -9521,16 +9546,21 @@ cv.addEventListener('pointermove', e => {
   // tooltip 优先级：左栏图标说明 > 小按钮说明 > 被截断的视频轨道名（完整文件名）
   const TIPS = {
     chk: '显示 / 隐藏这条机位的画面（隐藏后不参与播放与导出）',
-    align: '按声音把这条轨道对齐到第一轨：用它开头 10 秒，在前后的 ' + ALIGN_WIN + ' 秒内找最像的位置',
+    align: '按声音把这条轨道对齐到第一轨：取它里面 30 秒的声音（长轨道会前后各取一处对照），' +
+           '在前后的 ' + ALIGN_WIN + ' 秒内找最像的位置。声音对不上就报「可信度低」，偏移不动',
     del: '删除这条轨道（视频文件不删）。删第一轨时，第二轨会接替成为新的第一视频',
     mute: '这条轨道的静音开关',
     grip: '上下拖动：换这条轨道在视频节里的上下顺序。拖到第 1 位就是换第一视频（会先问你）'
   };
   const nm = vnameAt(x, y);
   const thHover = (x >= PADL) ? trackHit(x, y) : null;
+  // 悬停在场地旗子上：说清楚「菜单在右键」，左键仍然是定位播放头
+  const flHover = thHover ? courtFlagNear(D.tracks[thHover.i], x) : -1;
   cv.title = tc ? (TIPS[tc.kind] || '')
            : vb2 ? vb2.tip
            : (nm && nm.cut) ? nm.name
+           : (flHover >= 0) ? ('球场标定 @ ' + fmt(D.tracks[thHover.i].courts[flHover].t) +
+                               '：右键编辑 / 移动 / 删除；左键仍然只是把播放头放到这里')
            : thHover ? (D.offAdj ? '左右拖动改这条视频在时间轴上的偏移（松手保存）；' +
                                     '要换上下顺序，抓这行最左边那排小圆点'
                                  : '勾选「编辑」后才会出现「删除」「对齐」按钮和抓取点，' +
@@ -9555,6 +9585,8 @@ cv.addEventListener('pointermove', e => {
   }
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
+    cv.style.cursor = 'grabbing';
+    cv.title = dragBtn === 1 ? '中键拖动＝平移时间轴（滚轮缩放）' : '';
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
     clampView();
   }
@@ -9565,6 +9597,15 @@ cv.addEventListener('pointerup', e => {
   const moved = Math.abs(e.clientX - dragX);
   idZoomHide();                            /* 松手就收起 4× 原图 */
   if (e.button === 2) return;
+  /* 中键松手：平移到此结束，绝不定位播放头（哪怕一像素都没动） */
+  if (dragBtn === 1 || e.button === 1){
+    dragBtn = 0; dragging = false;
+    cv.style.cursor = '';
+    cv.title = '';
+    try { cv.releasePointerCapture(e.pointerId); } catch(_) {}
+    draw();
+    return;
+  }
   if (D.treorder){
     /* 松手才换顺序：真正挪动过（≥ 6 px）且落点不是原位置才做。
        落点在第 1 位 / 原第 1 位被挪走时，reorderTracks 会先问用户、再走服务端。 */
@@ -9602,7 +9643,6 @@ cv.addEventListener('pointerup', e => {
       else if (c.kind === 'mute'){ toggleTrackMute(c.i); }
       else if (c.kind === 'align'){ alignOne(c.i); return; }
       else if (c.kind === 'del'){ trackRemove(c.i); return; }
-      D.layoutLock = null;
       saveTracksSoon(60);
       applyLayout(); fitCanvas(); draw();
       return;
@@ -9692,6 +9732,14 @@ cv.addEventListener('dblclick', e => {
 cv.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
 cv.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
 cv.addEventListener('wheel', e => {
+  /* Shift + 滚轮 = 上下滚时间轴：轨道全展开时时间轴会被封顶（见 #tlbox 的 max-height），
+     画布比框高，要能滚。普通滚轮仍是缩放，别改。 */
+  if (e.shiftKey){
+    e.preventDefault();
+    const tb = $('tlbox');
+    tb.scrollTop += e.deltaY;
+    return;
+  }
   e.preventDefault();
   if (!D.path) return;
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
@@ -9745,8 +9793,7 @@ function maybeStartBgDetect(){
 video.addEventListener('play', () => {
   // 别的入口（点列表、批量播放）直接 video.play()：退出逐帧，按倍速正常播
   if (D.fpsMode){ const r = D.rate || 1; fpsModeExit(); setRate(r); }
-  lockLayout();              // 回合开始（这次播放起点）确定画面布局，之后不再变
-  applyLayout();
+  applyLayout();             // 按当前播放头重排（排版只跟播放头，不再锁死）
   syncTracks(true);
   maybeSkipIdle(true); maybeStartBgDetect();
 });
@@ -9791,10 +9838,10 @@ video.addEventListener('seeked', () => {
    回合 = 只播回合（跳过回合间），长回合 = 只播 ≥5s 的回合，人工 = 人工标注优先 */
 function savePlayFilters(){
   try{
-    localStorage.setItem('tl.playRally', D.skipIdle ? '1' : '0');
-    localStorage.setItem('tl.playLong', D.skipShort ? '1' : '0');
+    uiSet('tl.playRally', D.skipIdle ? '1' : '0');
+    uiSet('tl.playLong', D.skipShort ? '1' : '0');
     // 新键：旧版「人工」默认未选中，会把 '0' 写进老键；这里换键保证缺省选中
-    localStorage.setItem('tl.playManual2', D.useManual ? '1' : '0');
+    uiSet('tl.playManual2', D.useManual ? '1' : '0');
   }catch(_) {}
 }
 $('playRally').onchange = e => {
@@ -9818,14 +9865,14 @@ $('playManual').onchange = e => {
   savePlayFilters(); renderList(); draw();
 };
 try{
-  D.skipIdle   = localStorage.getItem('tl.playRally') !== '0';
-  D.skipShort  = localStorage.getItem('tl.playLong') !== '0';
+  D.skipIdle   = uiGet('tl.playRally') !== '0';
+  D.skipShort  = uiGet('tl.playLong') !== '0';
   // 「人工」缺省选中：没存过就按选中处理，用户取消后才记住 0
-  D.useManual  = localStorage.getItem('tl.playManual2') !== '0';
-  D.preservePitch = localStorage.getItem('tl.preservePitch') !== '0';
-  const _sv = localStorage.getItem('tl.slowVariant');
+  D.useManual  = uiGet('tl.playManual2') !== '0';
+  D.preservePitch = uiGet('tl.preservePitch') !== '0';
+  const _sv = uiGet('tl.slowVariant');
   if (['crisp','mixed','smooth','long'].includes(_sv)) D.slowVariant = _sv;
-  const _rv = parseFloat(localStorage.getItem('tl.rate'));
+  const _rv = parseFloat(uiGet('tl.rate'));
   if (RATES.includes(_rv)) D.rate = _rv;
 }catch(_){ D.skipIdle = true; D.skipShort = true; D.useManual = true; }
 $('playRally').checked = D.skipIdle;
@@ -9835,14 +9882,14 @@ $('pitchChk').checked = D.preservePitch;
 $('slowVariant').value = D.slowVariant;
 /* 回合列表底部：选择用哪套机标回合算法填列表（auto=本程序机标） */
 try{
-  const _la = localStorage.getItem('tl.listAlgo');
+  const _la = uiGet('tl.listAlgo');
   if (_la === 'auto' || _la === 'friend-classic' || _la === 'friend-two') D.listAlgo = _la;
 }catch(_){}
 $('listAlgoSel').value = D.listAlgo;
 $('listAlgoSel').onchange = e => {
   const v = e.target.value;
   D.listAlgo = (v === 'friend-classic' || v === 'friend-two') ? v : 'auto';
-  try{ localStorage.setItem('tl.listAlgo', D.listAlgo); }catch(_){}
+  try{ uiSet('tl.listAlgo', D.listAlgo); }catch(_){}
   if (D.listAlgo !== 'auto'){
     D.friendMode = D.listAlgo === 'friend-two' ? 'two' : 'classic';
     if (D.path) loadFriendRallies(false);
@@ -9852,8 +9899,8 @@ $('listAlgoSel').onchange = e => {
 };
 /* 恢复上次的音量与静音状态；速度在 setRate 里统一套用（含标签与菜单高亮） */
 try{
-  const _vv = parseFloat(localStorage.getItem('tl.volume'));
-  const _vm = localStorage.getItem('tl.muted') === '1';
+  const _vv = parseFloat(uiGet('tl.volume'));
+  const _vm = uiGet('tl.muted') === '1';
   if (isFinite(_vv)) video.volume = Math.max(0, Math.min(1, _vv));
   video.muted = _vm || video.volume === 0;
 }catch(_){}
@@ -9901,7 +9948,7 @@ function escapeHtml(s){
 
 /* ---------- 时间轴折叠 ---------- */
 /* 标题栏左侧的「▾ 时间轴」：折叠 = 只收起轨道画布，标题栏（图例、这个按钮）还留着，
-   方便再点开。状态跟「显示球场」「debug 叠加层」一样记在 localStorage，刷新后保持。 */
+   方便再点开。状态跟「显示球场」「debug 叠加层」一样只记在内存，刷新回默认。 */
 function applyTlFold(on, persist){
   on = !!on;
   D.tlFold = on;
@@ -9910,12 +9957,12 @@ function applyTlFold(on, persist){
   b.textContent = (on ? '▸ ' : '▾ ') + '时间轴';
   b.title = on ? '展开时间轴：显示所有轨道'
                : '折叠时间轴：收起所有轨道，只留这条标题栏';
-  if (!on) fitCanvas();                    // 展开要重新量一次画布尺寸（折叠时它被 display:none）
-  applyLayout();                           // 时间轴变高/变矮，画面区跟着重排
-  if (persist){ try{ localStorage.setItem('tl.fold', on ? '1' : '0'); }catch(_){} }
+  if (!on) reflowStage();                  // 展开要重新量画布尺寸（折叠时它被 display:none）
+  else applyLayout();                      // 折叠：画面区变大，重排一次就够（画布是隐藏的，别去量它）
+  if (persist){ try{ uiSet('tl.fold', on ? '1' : '0'); }catch(_){} }
 }
 $('tlFold').onclick = () => applyTlFold(!D.tlFold, true);
-try{ if (localStorage.getItem('tl.fold') === '1') applyTlFold(true, false); }catch(_){}
+try{ if (uiGet('tl.fold') === '1') applyTlFold(true, false); }catch(_){}
 
 /* ================= 菜单条（文件 / 人标 / 机标 / debug） ================= */
 /* 右栏的人标、机标、debug 三节整块搬进菜单条后，这些控件还是原来那几个 id，
@@ -10039,7 +10086,7 @@ function setProject(p){
     if (wasHidden && tb.style.display !== 'none'){ fitCanvas(); applyLayout(); }
   }
   try{
-    if (PROJ.open && PROJ.path) localStorage.setItem('tl.lastProject', PROJ.path);
+    if (PROJ.open && PROJ.path) uiSet('tl.lastProject', PROJ.path);
     if (PROJ.open && PROJ.path) sessionStorage.setItem('tn_tab_proj', PROJ.path);
   }catch(e){}
   // 左栏列表的空状态提示要跟着项目变（「空项目」和「没项目」说法不一样）
@@ -10278,7 +10325,7 @@ async function projectClose(){
   try{ await projPost('/api/project/close'); }catch(e){}
   // 关掉的项目不能再被「上次用的项目」自动打开，否则一刷新又回来了
   try{
-    localStorage.removeItem('tl.lastProject');
+    uiDel('tl.lastProject');
     sessionStorage.removeItem('tn_tab_proj');
   }catch(e){}
   // 关完直接重载：画面上还挂着几百处跟这个项目绑定的状态，重载最干净
@@ -10374,7 +10421,7 @@ function applyUI(ui, t){
   if (ui.manMode != null) setManMode(!!ui.manMode);
   if (ui.courtShow != null && $('courtShowChk')){
     $('courtShowChk').checked = !!ui.courtShow;
-    try{ localStorage.setItem('tl.courtShow', ui.courtShow ? '1' : '0'); }catch(e){}
+    try{ uiSet('tl.courtShow', ui.courtShow ? '1' : '0'); }catch(e){}
     roiLayout();
   }
   if (ui.magOn != null && $('magChk')){
@@ -10386,18 +10433,20 @@ function applyUI(ui, t){
     MAG.zoom = +ui.magZoom;
     $('magSel').value = String(MAG.zoom);
   }
-  try{ localStorage.setItem('tl.mag', JSON.stringify({on: MAG.on, zoom: MAG.zoom})); }catch(e){}
+  try{ uiSet('tl.mag', JSON.stringify({on: MAG.on, zoom: MAG.zoom})); }catch(e){}
   if (ui.snap != null && SNAP_CFG){
     SNAP_CFG.on = !!ui.snap;
     if ($('courtSnapChk')) $('courtSnapChk').checked = SNAP_CFG.on;
-    try{ localStorage.setItem('court.snap', SNAP_CFG.on ? '1' : '0'); }catch(e){}
+    try{ uiSet('court.snap', SNAP_CFG.on ? '1' : '0'); }catch(e){}
   }
   if (ui.dbg && typeof ui.dbg === 'object'){
     DBG.diff = !!ui.dbg.diff;
     if (Array.isArray(ui.dbg.pose)) DBG.pose = POSE_META.map((_, i) => !!ui.dbg.pose[i]);
     if (Array.isArray(ui.dbg.fix)) DBG.fix = FIX_MODES.map((_, i) => !!ui.dbg.fix[i]);
     saveDbg();
-    if (dbgAny()) applyPeopleAlgo();
+    /* 无条件调用：勾选被项目里的 false 关掉时，只有它能把这 6 条轨道收起来
+       （原来写了 if (dbgAny())，于是「关勾选」这条路上轨道会留在画面上） */
+    applyPeopleAlgo();
   }
   if (ui.tlFold != null) applyTlFold(!!ui.tlFold, true);
   /* --- 回合列表 --- */
@@ -10456,8 +10505,16 @@ function saveUISoon(delay){
   });
 
 /* ---------- 启动 ---------- */
-window.addEventListener('resize', fitCanvas);
+window.addEventListener('resize', reflowStage);
 new ResizeObserver(fitCanvas).observe(cv);
+/* 画面区尺寸只要变了（时间轴长高、标题栏图例换行、进/出全屏、窗口拖动……），
+   视频窗口就跟着重排 —— 别等下一次播放。用 rAF 合并：一帧内的多次变化只跑一次。
+   （applyLayout 只改视频/叠加层的 px 尺寸，不改 #stage 本身，不会自激） */
+let _stageRO = 0;
+new ResizeObserver(() => {
+  if (_stageRO) return;
+  _stageRO = requestAnimationFrame(() => { _stageRO = 0; applyLayout(); });
+}).observe($('stage'));
 fitCanvas();
 (async () => {
   // 上一页把提示存进 sessionStorage（换项目要重载，toast 保不住）
@@ -10513,7 +10570,7 @@ fitCanvas();
     }
     // 服务端没有项目：试一下本浏览器上次用的项目文件
     let want = tabProj;
-    if (!want){ try{ want = localStorage.getItem('tl.lastProject') || ''; }catch(e){} }
+    if (!want){ try{ want = uiGet('tl.lastProject') || ''; }catch(e){} }
     if (want){
       const info = await (await fetch('/api/project/open', {method:'POST',
         headers: {'Content-Type': 'application/json'},
