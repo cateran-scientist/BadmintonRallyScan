@@ -3919,14 +3919,152 @@ def clip_path_of(path, a, e2):
 
 
 def _pcm16(path, start, dur):
-    """从视频里取一段 16 kHz 单声道 PCM（float32），用于多轨音频对齐。"""
+    """从视频里取一段 16 kHz 单声道 PCM（float32），用于多轨音频对齐。
+
+    ★ aresample=async=1:first_pts=0 不能省：手机录的视频里音轨常比画面晚开始
+    （annot_test 的第二视频晚了 0.38 s，ffprobe 的 audio start_time=0.379896，
+    整片 4822.10 s 而音轨只有 4821.71 s）。不加这句，ffmpeg 会直接从「第一个有声
+    音的采样」开始给，第 0 个采样其实对应视频的 0.38 s，于是对齐结果系统性地早
+    0.38 s —— 用起来就是「按了对齐还差半个身位」。加上之后第 0 个采样严格等于
+    start，开头的缺口用静音补齐（实测取 1.0 s 得到 0.997 s，前 0.38 s 是 0）。
+    """
     import numpy as np
     cmd = [FFMPEG, '-hide_banner', '-loglevel', 'error',
            '-ss', '%.3f' % max(0.0, float(start)), '-t', '%.3f' % float(dur),
-           '-i', path, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-']
+           '-i', path, '-vn', '-ac', '1', '-ar', '16000',
+           '-af', 'aresample=async=1:first_pts=0',
+           '-f', 's16le', '-']
     r = subprocess.run(cmd, capture_output=True, timeout=180,
                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    return np.frombuffer(r.stdout or b'', dtype='<i2').astype(np.float32) / 32768.0
+    a = np.frombuffer(r.stdout or b'', dtype='<i2').astype(np.float32) / 32768.0
+    # 解码失败时把 ffmpeg 的话带出去，别只说「音频太短」让人猜
+    err = ''
+    if len(a) < 16000 and r.stderr:
+        err = r.stderr.decode('utf-8', 'replace').strip().splitlines()[-1][:120]
+    return a, err
+
+
+# ---------------- 多轨音频对齐 ----------------
+# 2026-12-08 夜重写：原来拿 16 kHz 原始波形逐样本做互相关，跨手机根本对不上 —
+# 两台手机的麦克风、自动增益、AAC 编码都不一样，同一时刻的波形细节几乎不相关。
+# annot_test 实测：正确位置的相关系数是 0.00（-0.003 ~ +0.01），整条曲线最高 0.073
+# 出现在 -15.45 s，纯噪声，于是「对齐」把用户手调好的偏移直接推走 15 s。
+#
+# 改成比「响度的节奏」：帧级梅尔带能量（16 带，150~6800 Hz，100 帧/秒）→ 正向谱通量
+# （起音强度）→ 去 1 s 局部均值 → 归一化互相关。同一份素材（开头 30 s）在这条
+# 80 分钟视频的 77 个位置上一一对齐，lag 标准差 0.016 s、极差 0.06 s，峰 0.25~0.61，
+# 次峰 0.12~0.20，分离得很干净。
+ALIGN_FPS = 100.0
+_ALIGN_FB = None
+
+
+def _align_fb():
+    """16 带梅尔滤波器组（150~6800 Hz），缓存起来。"""
+    global _ALIGN_FB
+    if _ALIGN_FB is None:
+        import numpy as np
+        nfft, sr, nb = 1024, 16000, 16
+
+        def hz2mel(f):
+            return 2595.0 * np.log10(1.0 + f / 700.0)
+
+        def mel2hz(m):
+            return 700.0 * (10 ** (m / 2595.0) - 1.0)
+        pts = mel2hz(np.linspace(hz2mel(150.0), hz2mel(6800.0), nb + 2))
+        bins = np.floor((nfft // 2 + 1) * pts / (sr / 2.0)).astype(int)
+        fb = np.zeros((nb, nfft // 2 + 1), np.float32)
+        for i in range(nb):
+            l, c, r = bins[i], bins[i + 1], bins[i + 2]
+            if c <= l:
+                c = l + 1
+            if r <= c:
+                r = c + 1
+            fb[i, l:c] = np.linspace(0, 1, c - l, endpoint=False)
+            fb[i, c:r] = np.linspace(1, 0, r - c, endpoint=False)
+        _ALIGN_FB = fb
+    return _ALIGN_FB
+
+
+def _align_onset(x):
+    """帧级「起音强度」（100 帧/秒）：16 个梅尔带 log 能量的正向谱通量，扣掉 1 s 局部均值。"""
+    import numpy as np
+    nf, hop = 1024, 160
+    fb = _align_fb()
+    n = 1 + max(0, (len(x) - nf) // hop)
+    win = np.hanning(nf).astype(np.float32)
+    env = np.empty((n, fb.shape[0]), np.float32)
+    step = 4000                       # 分批，别一次开 9000×1024 的矩阵
+    i = 0
+    while i < n:
+        j = min(n, i + step)
+        idx = np.arange(nf)[None, :] + hop * np.arange(i, j)[:, None]
+        sp = np.abs(np.fft.rfft(x[idx] * win, axis=1)) ** 2
+        env[i:j] = np.log(sp @ fb.T + 1e-10)
+        i = j
+    d = np.maximum(np.diff(env, axis=0, prepend=env[:1]), 0.0).sum(axis=1)
+    # 扣 1 s 局部均值：两个机位的底噪/观众声底不一样，不扣会把整条曲线抬起
+    k = 100
+    cs = np.concatenate([[0.0], np.cumsum(d.astype(np.float64))])
+    lo = np.maximum(np.arange(len(d)) - k, 0)
+    hi = np.minimum(np.arange(len(d)) + k + 1, len(d))
+    return (d - (cs[hi] - cs[lo]) / (hi - lo)).astype(np.float32)
+
+
+def _align_lag(xo, yo, t0, ta, fps=ALIGN_FPS):
+    """yo 在 xo 上滑动的归一化互相关。返回 (lag, peak, margin)。
+
+    lag 是相对 ta 的秒数：xo 第 0 帧对应 A 的时刻 t0，yo 第 0 帧对应 A 的时刻 ta。
+    margin = 峰 − 0.5 s 以外的次峰，用来判断「这个峰是不是唯一」。
+    """
+    import numpy as np
+    a = xo.astype(np.float64)
+    b = yo.astype(np.float64)
+    a -= a.mean()
+    b -= b.mean()
+    n = len(a) + len(b)
+    cc = np.fft.irfft(np.fft.rfft(a, n) * np.conj(np.fft.rfft(b, n)), n)[:len(a)]
+    cs = np.concatenate([[0.0], np.cumsum(a * a)])
+    m = len(a) - len(b) + 1
+    e = np.sqrt(np.maximum(cs[len(b):len(b) + m] - cs[:m], 0.0))
+    e[e < 1e-6] = 1e-6
+    nb = float(np.sqrt(np.sum(b * b))) or 1.0
+    sc = cc[:m] / (e * nb)
+    k = int(np.argmax(sc))
+    frac = 0.0
+    if 0 < k < m - 1:
+        y0, y1, y2 = float(sc[k - 1]), float(sc[k]), float(sc[k + 1])
+        den = y0 - 2 * y1 + y2
+        if abs(den) > 1e-12:
+            frac = 0.5 * (y0 - y2) / den
+    far = max(1, int(0.5 * fps))
+    sc2 = sc.copy()
+    sc2[max(0, k - far):min(m, k + far + 1)] = -9.0
+    second = float(sc2.max()) if m > 1 else 0.0
+    return (k + frac) / fps + t0 - ta, float(sc[k]), float(sc[k]) - second
+
+
+def _align_pair(a, bb, t, win, q, dur):
+    """B 的 [q, q+dur] 在 A 的 [t+q-win, t+q+win] 里找。返回 (lag, peak, margin)。
+
+    取不到足够的音频时抛 ValueError（消息里带实际长度，前端会原样显示）。
+    """
+    ta = t + q                              # 这一段在 A 里大致对应的时刻
+    t0 = max(0.0, ta - win)
+    # ★ 搜索窗必须真的是 [t-win, t+win]：只写 dur+2*win 的话，ta < win 时 t0 被夹到 0，
+    #   多出来的长度全落在后面（变成「往后搜 2*win」），lag 能返回 36 s 这种超窗值。
+    need = (ta + win - t0) + dur
+    x, ex = _pcm16(a, t0, need)
+    y, ey = _pcm16(bb, q, dur)
+    if len(x) < 16000 * 3 or len(y) < 16000 * 3:
+        raise ValueError('音频太短：主视频 %.1f 秒、这条轨道 %.1f 秒（各需 3 秒以上）%s%s'
+                         % (len(x) / 16000.0, len(y) / 16000.0,
+                            ('；' + ex) if ex else '', ('；' + ey) if ey else ''))
+    xo = _align_onset(x)
+    yo = _align_onset(y)
+    if len(yo) < 200 or len(xo) < len(yo) + 50:
+        raise ValueError('音频太短，抽不出足够的特征帧（%.1f 秒 / %.1f 秒）'
+                         % (len(xo) / ALIGN_FPS, len(yo) / ALIGN_FPS))
+    return _align_lag(xo, yo, t0, ta)
 
 
 def encode_clip(path, a, e2):
@@ -6086,9 +6224,13 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def api_align(self, b):
-        """把第 b 条轨道的开头 dur 秒声音，在第一视频的 ±win 范围内找最相似的位置。
+        """把第 b 条轨道的一段声音，在第一视频的 ±win 范围内找最像的位置。
 
+        比的是「响度的节奏」（梅尔带起音强度），不是波形逐点；见 _align_onset 上面的说明。
         返回 lag（秒）：新 offset = 旧 offset + lag。
+
+        取样两处（开头 + 轨道 40% 处，轨道够长时）：两处都可靠且结果一致才报「高」，
+        只一处可靠报「中」，都不行报「低」（前端遇到「低」不会改偏移）。
         """
         a = os.path.abspath(b.get('a') or '')
         bb = os.path.abspath(b.get('b') or '')
@@ -6097,51 +6239,49 @@ class Handler(BaseHTTPRequestHandler):
         try:
             t = float(b.get('t') or 0)       # 第一视频里「B 起点」当前大致对应的时刻
             win = max(0.5, min(30.0, float(b.get('win') or 5)))
-            dur = max(2.0, min(20.0, float(b.get('dur') or 10)))
+            dur = max(3.0, min(30.0, float(b.get('dur') or 30)))
+            total = float(b.get('len') or 0)  # 这条轨道的总长，用来挑第二个取样位置
         except (TypeError, ValueError):
             return self._json({'ok': False, 'error': '参数无效'}, 400)
         try:
-            import numpy as np
+            import numpy as np  # noqa: F401  （缺 numpy 时下面的函数会炸，这里先给个准话）
         except Exception:
             return self._json({'ok': False, 'error': '缺少 numpy，无法对齐'}, 500)
-        # ★ 搜索窗必须真的是 [t-win, t+win]：只写 dur+2*win 时，t < win 的情况下
-        #   t0 被夹到 0，多出来的长度全落在后面（变成「往后搜 2*win」），
-        #   lag 能返回 36 s 这种超出 ±30 的值。这里按窗口上界 t1 取长度。
-        t0 = max(0.0, t - win)
-        t1 = t + win
         try:
-            x = _pcm16(a, t0, (t1 - t0) + dur)
-            y = _pcm16(bb, 0.0, dur)
+            r0 = _align_pair(a, bb, t, win, 0.0, dur)
+        except ValueError as e:
+            return self._json({'ok': False, 'error': str(e)}, 500)
         except Exception as e:
             return self._json({'ok': False, 'error': '取音频失败：%s' % str(e)[:160]}, 500)
-        if len(x) < 16000 * 2 or len(y) < 16000 * 2:
-            return self._json({'ok': False, 'error': '这两条视频的音频太短，无法对齐'}, 500)
-        x = x - float(x.mean())
-        y = y - float(y.mean())
-        n = len(x) + len(y)
-        fx = np.fft.rfft(x, n)
-        fy = np.fft.rfft(y, n)
-        cc = np.fft.irfft(fx * np.conj(fy), n)[:len(x)]
-        # 滑窗能量（cumsum，避免 O(n·m) 的卷积）
-        cs = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
-        m = len(x) - len(y) + 1
-        e = np.sqrt(np.maximum(cs[len(y):len(y) + m] - cs[:m], 0.0))
-        e[e < 1e-6] = 1e-6
-        ny = float(np.sqrt(np.sum(y.astype(np.float64) ** 2))) or 1.0
-        score = cc[:m] / (e * ny)
-        k = int(np.argmax(score))
-        frac = 0.0
-        if 0 < k < m - 1:
-            y0, y1, y2 = float(score[k - 1]), float(score[k]), float(score[k + 1])
-            den = y0 - 2 * y1 + y2
-            if abs(den) > 1e-12:
-                frac = 0.5 * (y0 - y2) / den
-        lag = (k + frac) / 16000.0 + t0 - t
-        peak = float(score[k])
+        cands = [(0.0, r0[0], r0[1], r0[2])]          # (取样位置, lag, peak, margin)
+        if total > 120.0 and dur < total * 0.6:
+            q = min(total * 0.4, total - dur - 1.0)
+            try:
+                r1 = _align_pair(a, bb, t, win, q, dur)
+            except Exception:
+                r1 = None
+            if r1:
+                cands.append((q, r1[0], r1[1], r1[2]))
+        good = [c for c in cands if c[2] >= 0.18 and c[3] >= 0.06]
+        best = max(cands, key=lambda c: c[2] + c[3])
+        lag, peak, margin = best[1], best[2], best[3]
+        dis = None
+        if len(cands) == 2:
+            dis = abs(cands[0][1] - cands[1][1])      # 两处结果差多少
+        if not good:
+            conf = '低'
+        elif len(good) == 2 and dis is not None and dis <= 0.2:
+            conf = '高'
+            lag = (good[0][1] + good[1][1]) / 2.0     # 两处一致，取平均更稳
+        elif len(cands) == 1 and peak >= 0.25 and margin >= 0.10:
+            conf = '高'
+        else:
+            conf = '中'
         return self._json(dict(ok=True, lag=round(lag, 4), peak=round(peak, 4),
-                               win=win, dur=dur,
-                               confidence=('高' if peak >= 0.55 else
-                                           '中' if peak >= 0.3 else '低')))
+                               margin=round(margin, 4),
+                               dis=(None if dis is None else round(dis, 3)),
+                               win=win, dur=dur, nwin=len(cands),
+                               confidence=conf))
 
     # ---- 文件响应（支持 Range） ----
     def serve_file(self, path, stream=False):

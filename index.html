@@ -8398,9 +8398,10 @@ async function reorderTracks(from, to){
   if (isFinite(ph0)) seekProject(ph0);
   toast('已调整顺序，现在的主视频是「' + j.name + '」', 6000);
 }
-/* 按声音对齐「某一条」轨道：拿它开头 10 s 的声音，在第一视频 ±30 s 范围内找最像的位置。
+/* 按声音对齐「某一条」轨道：拿它里面的声音，在第一视频 ±30 s 范围内找最像的位置。
    2026-12-08 晚：从「一次对齐全部轨道」改成「按哪条对齐哪条」（图标在每条轨道左栏），
-   搜索范围也从 ±5 s 放宽到 ±30 s（同一场比赛里两个机位开录时间可能差得比较远）。 */
+   搜索范围也从 ±5 s 放宽到 ±30 s（同一场比赛里两个机位开录时间可能差得比较远）。
+   2026-12-08 夜：取样从「开头 10 s」改成「30 s」，低了才不应用（见下面 conf==='低'）。 */
 const ALIGN_WIN = 30;                      // 前后各找多少秒
 async function alignOne(i){
   const tr = D.tracks && D.tracks[i];
@@ -8409,17 +8410,21 @@ async function alignOne(i){
   if (!tr.dur) return toast('这条轨道没有画面内容，无法对齐', 3000);
   if (tr.aud === false) return toast('这条视频没有音轨，无法按声音对齐', 4000);
   const main = D.tracks[0];
+  const old = +tr.offset || 0;
   D.alignBusy = i;
   draw();                                  // 图标要置灰，重画一次才看得到
   toast('正在对齐 ' + tr.name + '（前后各 ' + ALIGN_WIN + ' 秒）…', 4000);
   try{
-    const t = (+tr.offset || 0) - OFF0();      // 第一视频本地时间
+    const t = old - OFF0();                    // 第一视频本地时间
     const j = await (await fetch(apiUrl('/api/align'), {method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({a: main.path, b: tr.path, t: t,
-                            win: ALIGN_WIN, dur: Math.min(10, tr.dur)})})).json();
+                            win: ALIGN_WIN, dur: Math.min(30, tr.dur), len: tr.dur})})).json();
     if (!j.ok) return toast('对齐失败：' + (j.error || '未知原因'), 4500);
-    tr.offset = +((tr.offset || 0) + j.lag).toFixed(3);
+    if (j.confidence === '低')                 // 声音对不上就别动，别把用户手调的偏移推走
+      return toast('这条视频的声音和主视频对不上（可信度低），偏移保持 ' + fmt(old) + ' 没动。' +
+                   '可以手动拖到画面对上，或换一条有观众声/击球声的轨道再试', 8000);
+    tr.offset = +(old + j.lag).toFixed(3);
     saveTracksSoon(60);
     toast('已对齐 ' + tr.name + '：' + (j.lag >= 0 ? '后移 ' : '前移 ') +
           fmt(Math.abs(j.lag)) + '（可信度 ' + j.confidence + '）', 5000);
