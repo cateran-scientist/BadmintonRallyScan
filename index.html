@@ -175,6 +175,21 @@
   #tlbox.folded canvas{display:none}
   #tlbox.folded{padding-bottom:5px}
   canvas{width:100%;height:440px;display:block;border-radius:5px;background:#10141a;cursor:crosshair}
+  /* ===== 身份标注（人形框缩略图逐格认人）=====
+     轨道本身画在时间轴画布里（见 geom / idPaintLane），这里只剩一条工具条。 */
+  #idbox{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;
+        color:var(--dim);font-size:12px;padding:2px 2px 4px}
+  #idbox .tl-btn{flex:none;padding:1px 8px;font-size:12px;border-radius:5px;
+        background:#252c35;border:1px solid #3a4552;color:var(--fg);cursor:pointer}
+  #idbox .tl-btn:hover{background:#2f3844}
+  #idbox .sp{flex:1}
+  #idmeta{color:#b9c4d2;font-size:12px;font-variant-numeric:tabular-nums;cursor:help}
+  #idmeta.bad{color:#ff8f7a;cursor:help}
+  /* 左键按住缩略图时弹出的 8× 原图预览（叠半透明框/骨架）：不吃鼠标事件，鼠标该干嘛还干嘛 */
+  #idzoom{position:fixed;left:0;top:0;z-index:60;display:none;pointer-events:none;
+        border:1px solid #7f8ea1;border-radius:4px;overflow:hidden;
+        background:#0a0d12;box-shadow:0 6px 24px rgba(0,0,0,.6)}
+  #idzoom canvas{display:block;width:auto;height:auto}
   aside{flex:none;width:320px;border-left:1px solid var(--line);background:var(--panel2);
         display:flex;flex-direction:column;min-height:0}
   /* .grp / .name 是旧右栏面板的样式，面板搬进菜单条后控件直接用 .row / .mpanel，这里已无用 */
@@ -570,6 +585,8 @@
       <div id="tlhead">
         <button id="tlFold" class="tl-btn" type="button"
                 title="折叠时间轴：收起所有轨道，只留这条标题栏">▾ 时间轴</button>
+        <button id="tlAutoBtn" class="tl-btn" type="button"
+                title="显示 / 收起「机标 ~ 声音频谱」这一大段轨道（机标回合、人形姿态实验、脚点修正、地面活动、频谱）。收起时整段不占地方">▸ 机标~频谱</button>
         <span class="lgbar">
         <span class="lg-evt" title="发球画（空心正三角）：人标的「无声发球」和机标的「发球画」都用这个符号" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>发球画</span>
         <span class="lg-evt" title="发球声（实心正三角）：人标的有声发球与机标的击球声同形" style="color:#66bb6a"><svg viewBox="0 0 9 11" aria-hidden="true"><path d="M4.5 1.4 8.3 9.7H.7Z" fill="currentColor"/></svg>发球声</span>
@@ -583,6 +600,20 @@
         <span title="短回合（&lt;5 秒）：回合区间背景是深红；人标、机标同一套阈值"><i class="sw" style="background-image:linear-gradient(rgba(116,20,28,.55),rgba(116,20,28,.55));background-color:#2a313a"></i>短回合</span>
         <span id="lgProg" style="display:none"><i class="sw" style="background:#f5c518"></i>检测进度</span>
         </span>
+      </div>
+      <!-- 身份标注工具条：轨道本身画在下面的时间轴画布里（1 条「当前轨迹」+ 7 条人物），
+           数据只进 labels/identity_labels_<变体>.json（正本是项目文件里的 idlabel），
+           不碰 app_state / 人标。2026-12-09 一期起浏览器副本取消，只留内存。 -->
+      <div id="idbox" class="folded">
+        <button id="idFold" class="tl-btn" type="button"
+                title="展开/收起身份标注轨道（画在时间轴上，与视频轨道共用缩放）">▸ 身份标注</button>
+        <span id="idmeta">未载入</span>
+        <span class="sp"></span>
+        <button id="idUndo" class="tl-btn" type="button" title="撤销上一步（Ctrl+Z）">撤销</button>
+        <button id="idExport" class="tl-btn" type="button" title="把标注导出成 JSON 文件">导出</button>
+        <button id="idImport" class="tl-btn" type="button" title="从导出的 JSON 恢复">导入</button>
+        <button id="idClear" class="tl-btn" type="button" title="清空全部标注（要确认）">清空</button>
+        <input id="idFile" type="file" accept=".json,application/json" style="display:none">
       </div>
       <canvas id="cv"></canvas>
     </div>
@@ -632,6 +663,7 @@ const D = {
   fpsMode: false,     // 速度档「1fps」：不是倍速，而是每秒推进一帧（见 setFpsMode）
   fpsPlay: false,     // 1fps 模式下是否正在推进（视频元素本身是暂停的）
   manual: [], auto: [], manEvents: [], showMan: false,
+  showAuto: false,    // 「机标 ~ 声音频谱」这一大段轨道是否展开（标题栏按钮切，见 setAutoLanes）
   view0: 0, span: 600, spanFull: true,   // spanFull：没手动缩放过 → 始终显示全部轨道范围
   tlFold: false,      // 时间轴折叠（收起所有轨道，只留标题栏；见 applyTlFold）
   vbtn: [],           // 「视频」标题行上「+」/「编辑」的命中矩形（每次重绘重建）
@@ -8330,6 +8362,40 @@ let W = 0, H = 0, hoverX = null, dragging = false, dragX = 0, dragV0 = 0;
    §2026-12-08 夜：图标顺序改成「眼睛 → 喇叭 → 垃圾桶 → 对齐」，总宽不变，nameX 由
    trkCtrlRects() 统一给，别再各处另算。 */
 const PADL = 192, PADR = 10, LABX = 20, TRKX = LABX + 12, CHK = 11;
+/* ---------- 身份标注（第三部分「身份识别」）：轨道几何 + 状态 ----------
+   ★ 这些常量必须早于 geom() 声明：初始化时 draw() 可能比本文末尾的函数体先跑，
+     let/const 会撞 TDZ（typeof 也救不了）。所以常量与状态对象全放这儿，
+     函数留在文件末尾（函数声明会提升，调用时状态已经在了）。 */
+const IDL_VARIANT = 'ylp640_256';
+const IDL_DIR = 'sig/idlabel_ylp640_256';
+const IDL_CUR = -1;                  /* who = -1：还在「当前轨迹」里没分配 */
+const IDL_NP = 7;                    /* 人物轨道数 */
+const IDL_DEF_NAMES = ['人物1', '人物2', '人物3', '人物4', '人物5', '人物6', '人物7'];
+const IDL_COLORS = ['#4a8fd6', '#e2564a', '#3ecf8e', '#d4a72c', '#a86bd8', '#e88bb4', '#5fc7d8'];
+/* 2026-12-09 一期起「浏览器副本」取消：人标只存内存 + 磁盘 labels/（正本是项目文件里的 idlabel）。
+   这个键名保留只是为了说明「曾经有过、现在不再写」，不要再拿它 setItem。 */
+const IDL_LS_BANNED = 'tl.idlabel.' + IDL_VARIANT;
+const IDL_ROW_H = 46;                /* 一条身份轨道的高度 */
+const IDL_ROW_GAP = 4;
+const IDL_AR = 0.25;                 /* 缩略图宽 = 高 × 1/4（统一规格：撑满轨道高、宽度一律这么宽 */
+const IDL_CW = 12;                   /* 目标格宽（缩略图宽 11.5 + 2 像素缝）；缩放时按帧档位贴近它 */
+/* 缩略图取样步长（帧）。跟「视频」轨道的 THUMB_STEPS 一个意思：台阶要细，
+   否则缩放时格子忽宽忽窄；只取这些值，缩放时能复用已经画过的缓存。 */
+const IDL_FRAME_STEPS = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 450, 600, 900, 1800, 3600];
+const IDL = {
+  ready: false, loading: false, err: '',
+  show: false,                       /* 「身份标注」是否展开（= geom 是否给它留位置） */
+  fps: 30, h: 64, rev: 0,            /* rev：标注改动版本号，画布缓存靠它失效 */
+  mx: 0.08, my: 0.03,                /* 裁图外扩（跟 _t_idlabel_prep.py 同一套，8× 预览要用） */
+  ids: [], byId: {},                 /* byId[id] = 帧号数组（升序） */
+  laneAt: {},                        /* laneAt[who] = [{f,id}] 升序：这一行要画的帧 */
+  assign: {},                        /* assign[id] = [{f0,f1,who}] 按帧号升序、已合并 */
+  dup: {},                           /* dup[who] = Map(帧号 → [追踪号...])：同一帧有两个号的格 */
+  names: IDL_DEF_NAMES.slice(),
+  cur: null, undo: [], total: 0,
+  diskOK: null, diskAt: '', diskErr: '', saveT: null,
+};
+function idLaneOrder(){ return [IDL_CUR].concat(Array.from({length: IDL_NP}, (_, i) => i)); }
 /* ★ 2026-12-08 起：**标注时间基 = 时间轴时间**。
    所有事件（人标回合/击球/球落、机标回合/击球/球落、发球画/死球画、击球画）
    在 D 里存的就是时间轴时间，与第一视频无关；主轨拖动只移动视频，不移动标注。
@@ -8362,15 +8428,28 @@ function geom(){
     y += 4;
   }
   if (D.showMan){ g.man = {y, h: 32}; y += 32 + gap; }
-  g.mix = {y, h: 32}; y += 32 + gap;
-  g.px = [];
-  for (const i of POSE_ON){ g.px.push({y, h: 32, idx: i}); y += 32 + gap; }
-  /* 脚点修正对比：4 条轨道（无修正/时域平滑/卡尔曼/分支A）。
-     ★ 常驻显示 —— 以前是「勾选才出现」，但勾选框画在轨道上，等于永远点不到（死循环）。 */
-  g.fix = [];
-  for (let k = 0; k < FIX_MODES.length; k++){ g.fix.push({y, h: 26, k}); y += 26 + gap; }
-  g.gdiff = {y, h: 16}; y += 16 + gap;
-  g.spec = {y, h: 60}; y += 60 + 4;
+  /* 身份标注轨道（第三部分）：紧跟人标，1 条「当前轨迹」+ 7 条人物。
+     缩略图落在各自的时间点上、密度跟着时间轴缩放变（见 idPaintLane）。 */
+  g.idl = [];
+  if (IDL.show){
+    for (const who of idLaneOrder()){
+      g.idl.push({y, h: IDL_ROW_H, who});
+      y += IDL_ROW_H + IDL_ROW_GAP;
+    }
+    y += 2;
+  }
+  /* 「机标 ~ 声音频谱」这一大段（机标 / 姿态实验 / 脚点修正 / 地面活动 / 频谱）太占地方，
+     默认收起，标题栏的「机标~频谱」按钮切换（见 setAutoLanes）；收起时整段不占高度。 */
+  g.px = []; g.fix = [];
+  if (D.showAuto){
+    g.mix = {y, h: 32}; y += 32 + gap;
+    for (const i of POSE_ON){ g.px.push({y, h: 32, idx: i}); y += 32 + gap; }
+    /* 脚点修正对比：4 条轨道（无修正/时域平滑/卡尔曼/分支A）。
+       ★ 常驻显示 —— 以前是「勾选才出现」，但勾选框画在轨道上，等于永远点不到（死循环）。 */
+    for (let k = 0; k < FIX_MODES.length; k++){ g.fix.push({y, h: 26, k}); y += 26 + gap; }
+    g.gdiff = {y, h: 16}; y += 16 + gap;
+    g.spec = {y, h: 60}; y += 60 + 4;
+  }
   g.axis = y;
   return g;
 }
@@ -8388,6 +8467,19 @@ function fitCanvas(){
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   W = r.width; H = r.height;
   draw();
+}
+
+/* 时间轴变高 / 变矮（展开「机标~频谱」「身份标注」、窗口改大小）之后，画布和画面区一起重排。
+   ★ 只调 fitCanvas 是不够的：视频和副轨的窗口是 placeVideo() 用 px 写死的
+     （position:absolute + left/top/width/height），不是 CSS 自适应；
+     少了 applyLayout，就得等下一次播放（tickTracks 每 200 ms 重排一次）才让位 ——
+     用户报的「展开轨道后画面不变、暂停再播放才变」就是这个。 */
+function reflowStage(){
+  fitCanvas();
+  if (!D.path || !D.tracks || !D.tracks.length) return;
+  applyLayout();
+  if (slow.on) slowLayout();   // 平滑播放层贴着视频矩形，视频一变就要重贴
+  roiLayout();                 // 标定层 + debug 层（内部自己判要不要显示）
 }
 
 function laneBar(a, b, lane, fill, stroke){
@@ -9022,6 +9114,9 @@ function draw(){
     [D.showMan, D.view0, D.span, D.duration, D.manual, (D.manual || []).length,
      D.manEvents, (D.manEvents || []).length], () => drawManLane(G.man));
 
+  // 身份标注轨道（第三部分）：每一行是一个人（或「当前轨迹」），缩略图落在各自时间点上
+  for (const ln of G.idl) idCacheLane(ln);
+
   // 机标轨道：机标回合（红底）+ 发球画 + 死球画 + 击球声
   laneCached('mix', G.mix,
     [D.view0, D.span, D.duration, D.auto, (D.auto || []).length,
@@ -9122,6 +9217,26 @@ function laneToggleAt(y){
 cv.addEventListener('pointerdown', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   if (e.button === 2) return;              // 右键在 contextmenu 里单独处理
+  /* 身份标注轨道：左键按住 = 8× 原图预览（框/骨架半透明叠在上面，松手在 pointerup 里收掉） */
+  if (e.button === 0){
+    const ic0 = idCellAt(x, y);
+    if (ic0){
+      D.idPress = {t0: e.timeStamp, f: ic0.f};
+      idZoomShow(ic0, e.clientX, e.clientY);
+    }
+  }
+  /* 中键＝平移时间轴。这条必须走最前面：中键不参与任何「点击」语义
+     （勾选轨道、切叠加层、定位播放头、弹菜单、落球场标定），
+     否则按在轨道上会走下面「建 tdrag → 松手算单击 → 定位播放头」那条路。 */
+  if (e.button === 1){
+    e.preventDefault();
+    if (x >= PADL){
+      dragging = true; dragBtn = 1; dragX = e.clientX; dragV0 = D.view0;
+      cv.style.cursor = 'grabbing';
+      cv.setPointerCapture(e.pointerId);
+    }
+    return;
+  }
   // 「移动球场标定」：点哪落哪
   if (D.courtMove){
     e.preventDefault();
@@ -9210,7 +9325,7 @@ cv.addEventListener('pointerdown', e => {
 });
 cv.addEventListener('pointermove', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-  hoverX = x;
+  hoverX = x; hoverY = y;
   if (D.courtMove){
     D.courtMove.x = x;
     cv.style.cursor = 'grabbing';
@@ -9290,6 +9405,23 @@ cv.addEventListener('pointermove', e => {
                                  : '勾选「编辑」后才会出现「删除」「对齐」按钮和抓取点，' +
                                    '也才能左右拖动轨道；现在左键只是定位播放头')
            : '';
+  /* 身份标注轨道：悬停到格子上给提示（号 / 时间 / 怎么操作）。放在最后，盖过上面的通用说明 */
+  const icHov = idCellAt(x, y);
+  if (icHov){
+    cv.style.cursor = 'pointer';
+    cv.title = '#' + icHov.id + ' · ' + fmt(icHov.f / IDL.fps) + '（原片第 ' + icHov.f + ' 帧）'
+             + (icHov.dup
+                ? '\n⚠ 这一帧同时有 #' + icHov.dup.ids.join(' / #') + ' 两个框'
+                  + '（同一个人被检出了半身框 + 全身框）\n左键按住：两个一起放大看　右键：先选一个再操作'
+                : '')
+             + '\n左键：跳到这一帧\n右键：这一格（含）之后归某个人';
+  } else {
+    const ilnHov = (x < PADL && (geom().idl || []).find(l => y >= l.y && y <= l.y + l.h));
+    if (ilnHov && ilnHov.who !== IDL_CUR){
+      cv.style.cursor = 'pointer';
+      cv.title = '双击改名；右键：改名 / 把这一行放回「当前轨迹」';
+    }
+  }
   if (dragging){
     D.viewAuto = false;                       // 用户手动平移：不再自动跟随红线
     D.view0 = dragV0 - (e.clientX - dragX) / (W - PADL - PADR) * D.span;
@@ -9300,6 +9432,7 @@ cv.addEventListener('pointermove', e => {
 cv.addEventListener('pointerup', e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const moved = Math.abs(e.clientX - dragX);
+  idZoomHide();                            /* 松手就收起 4× 原图 */
   if (e.button === 2) return;
   if (D.treorder){
     /* 松手才换顺序：真正挪动过（≥ 6 px）且落点不是原位置才做。
@@ -9358,6 +9491,15 @@ cv.addEventListener('pointerup', e => {
   if (moved < 4 && x > PADL && D.path){
     const G = geom();
     const inLane = ln => ln && y >= ln.y - 3 && y <= ln.y + ln.h + 3;
+    // 身份标注轨道：左键＝跳到这一格的那一帧（认不清时看原片）
+    const ic = idCellAt(x, y);
+    if (ic){
+      const pr = D.idPress;
+      D.idPress = null;
+      /* 按住超过 0.35 秒是「看 8× 原图」，不算点击 —— 别跳帧打断对比 */
+      if (pr && e.timeStamp - pr.t0 > 350) return;
+      idSeekFrame(ic.f); return;
+    }
     // 「人标」轨道：左键点空白/已有标注都弹菜单
     if (D.showMan && inLane(G.man)){
       openManMenu(tOf(x), x, e.clientX, e.clientY);
@@ -9380,6 +9522,20 @@ cv.addEventListener('contextmenu', e => {
   if (D.courtMove){ cancelCourtMove(); return; }   // 右键＝放弃移动
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const G = geom();
+  /* 身份标注轨道：右键缩略图 = 这一格往后归谁；右键左栏名字 = 改名 / 清空这一行 */
+  const iln = (G.idl || []).find(l => y >= l.y - 1 && y <= l.y + l.h + 1);
+  if (iln){
+    if (x < PADL){ idLaneMenu(iln.who, e.clientX, e.clientY); return; }
+    const ic = idCellAt(x, y);
+    if (ic){
+      /* 这一格同一帧有两个号（半身框 + 全身框）：先问「要操作哪个」，选完再弹原来的菜单，
+         否则永远只能改到被画出来的那个号。 */
+      if (ic.dup && ic.dup.ids.length > 1){ idDupMenu(e.clientX, e.clientY, ic); return; }
+      idMenu(e.clientX, e.clientY, ic.id, ic.f, ic.a); return;
+    }
+    menu.style.display = 'none';       // 这一行在这段时间里没有帧
+    return;
+  }
   const th = trackHit(x, y);
   if (D.path && th && x >= PADL){
     openTrackMenu(th.i, x, tOf(x), e.clientX, e.clientY);
@@ -9392,7 +9548,18 @@ cv.addEventListener('contextmenu', e => {
   }
   openManMenu(tOf(x), x, e.clientX, e.clientY);
 });
-cv.addEventListener('pointerleave', () => { hoverX = null; cv.style.cursor = ''; cv.title = ''; D.vhover = null; D.trkHot = null; draw(); });
+cv.addEventListener('pointerleave', () => { hoverX = null; hoverY = null; cv.style.cursor = ''; cv.title = ''; D.vhover = null; D.trkHot = null; draw(); });
+/* 双击「身份标注」轨道左栏的名字：改名（跟以前面板里双击轨道名一个意思） */
+cv.addEventListener('dblclick', e => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (x >= PADL) return;
+  const iln = (geom().idl || []).find(l => y >= l.y && y <= l.y + l.h);
+  if (iln && iln.who !== IDL_CUR) idRename(iln.who);
+});
+/* 中键的默认动作（Windows 的自动滚动、Linux 的中键粘贴）一律拦掉，
+   否则一按中键就弹出「上下左右四个箭头」的自动滚动圈，挡住拖动 */
+cv.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+cv.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   if (!D.path) return;
@@ -10030,6 +10197,1089 @@ fitCanvas();
     setProject(null);
   }catch(e){ setProject(null); }
 })();
+
+/* =====================================================================
+   身份标注：人形框缩略图逐格认人（第三部分「身份识别」的人工真值）
+   ---------------------------------------------------------------------
+   要解决的问题：追踪器把一个人切成十几条号，色度指纹算出来「同人」的样本
+   全是同一条号内部的，判据天然偏乐观；而且没人知道哪几条其实是同一个人。
+   所以先让人肉眼看：一条轨迹一行，行里每一格是这个人一帧的框缩略图，
+   右键选人物 = 「这一格（含）之后，全归这个人」。
+
+   数据只落两处：内存（IDL.assign）+ labels/identity_labels_<变体>.json（正本是项目文件里的 idlabel）。
+   绝不写 app_state.json / 人标 —— 那是用户的标注结果，不能碰。
+   2026-12-09 一期起浏览器 localStorage 副本取消：12-09 事故就是旧标签页把旧编号写回磁盘（任务书 §11）。
+
+   缩略图由 _t_idlabel_prep.py 预生成（原始 1080p 裁图、统一 64 px 高），
+   页面只读 sig/idlabel_<变体>/index.json（88 KB）和同名 jpg。
+   ===================================================================== */
+/* ★ 常量与状态对象（IDL_VARIANT / IDL_NP / IDL_COLORS / IDL 等）已经挪到上面、
+   geom() 之前声明（那里有注释说明原因：初始化时 draw() 可能先跑，const 会撞 TDZ）。
+   这一段只剩行为：算每行要画哪些帧、画轨道、认人、落盘。 */
+
+function idEsc(s){
+  return String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+}
+function idLowerBound(arr, v){
+  let lo = 0, hi = arr.length;
+  while (lo < hi){ const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; }
+  return lo;
+}
+/* 相邻同人段合并：段之间必须帧号连着，否则中间留空 */
+function idMerge(segs){
+  const out = [];
+  for (const s of segs){
+    const p = out[out.length - 1];
+    if (p && p.who === s.who && s.f0 <= p.f1 + 1){ p.f1 = Math.max(p.f1, s.f1); }
+    else out.push({f0: s.f0, f1: s.f1, who: s.who});
+  }
+  return out;
+}
+/* 当前轨迹 = 追踪号最小的、还有未分配帧的那一条；它标完了就自动轮到下一条。
+   ★ 同时把「每一行要画哪些帧」铺平成 laneAt[who] = [{f,id}]（升序）：
+     画轨道时只在这个数组里二分查找，不去每次扫 45 条号的全部帧。
+     「当前轨迹」那一行只放 cur 这一条（其余号即使还有未分配帧也不显示，
+     按号升序一条一条来，不会一屏挤好几条）。 */
+function idRecompute(){
+  IDL.cur = null;
+  for (const id of IDL.ids){
+    const segs = IDL.assign[id];
+    if (segs && segs.some(s => s.who === IDL_CUR)){ IDL.cur = id; break; }
+  }
+  IDL.laneAt = {};
+  IDL.laneSeg = {};
+  IDL.dup = {};
+  for (const who of idLaneOrder()){ IDL.laneAt[who] = []; IDL.laneSeg[who] = 0; }
+  for (const id of IDL.ids){
+    const segs = IDL.assign[id];
+    const fs = IDL.byId[id];
+    if (!segs || !fs || !fs.length) continue;
+    for (const s of segs){
+      const arr = IDL.laneAt[s.who];
+      if (!arr) continue;
+      if (s.who === IDL_CUR && id !== IDL.cur) continue;
+      for (let i = idLowerBound(fs, s.f0); i < fs.length; i++){
+        const f = fs[i];
+        if (f > s.f1) break;
+        arr.push({f, id});
+      }
+    }
+  }
+  for (const who of Object.keys(IDL.laneAt)){
+    const a = IDL.laneAt[who];
+    a.sort((x, y) => x.f - y.f);
+    let n = 0, last = null;
+    for (const c of a){ if (c.id !== last){ n++; last = c.id; } }
+    IDL.laneSeg[who] = n;
+    /* ★ 同一帧有两个号（同一个人被检出「半身框 + 全身框」这种）：
+       两个号都归到同一个人物轨道后，这一格只能画其中一个，另一个就再也点不到了。
+       这里先把这些帧标出来 —— 轨道上打警告三角、右键先选一个、左键按住两个都放大。 */
+    let m = null;
+    for (let i = 1; i < a.length; i++){
+      if (a[i].f !== a[i - 1].f) continue;
+      if (a[i].id === a[i - 1].id) continue;
+      if (!m) m = new Map();
+      let ids = m.get(a[i].f);
+      if (!ids) m.set(a[i].f, ids = [a[i - 1].id]);
+      if (ids.indexOf(a[i].id) < 0) ids.push(a[i].id);
+    }
+    if (m) IDL.dup[who] = m;
+  }
+}
+function idResetAssign(){
+  IDL.assign = {};
+  IDL.undo = [];
+  for (const id of IDL.ids){
+    const fs = IDL.byId[id] || [];
+    if (!fs.length) continue;
+    IDL.assign[id] = [{f0: fs[0], f1: fs[fs.length - 1], who: IDL_CUR}];
+  }
+  idRecompute();
+}
+/* 缩略图（画布版）：Image 对象按「帧号_号」缓存，最多 3 个在飞。
+   ★ 一口气塞几百个请求会把 app_server 的连接打满（Python 的 HTTP 服务 backlog 很小），
+   实测一次 80 个就一片 ERR_CONNECTION_REFUSED，连主画面都卡住。跟时间轴视频缩略图
+   （TH_FLY 限 2 个在飞）同一个思路。
+   var 不用 const：初始化时 fitCanvas()→draw() 可能比这一行先跑，const 会撞 TDZ。 */
+var IDL_IMG = {cache: new Map(), q: [], fly: 0, ver: 0, t: null};
+const IDL_IMG_MAX = 3;
+const IDL_IMG_KEEP = 1600;
+function idImgDrawSoon(){
+  if (IDL_IMG.t) return;
+  IDL_IMG.t = setTimeout(() => { IDL_IMG.t = null; draw(); }, 120);
+}
+function idImgPump(){
+  while (IDL_IMG.fly < IDL_IMG_MAX && IDL_IMG.q.length){
+    const key = IDL_IMG.q.shift();
+    if (IDL_IMG.cache.get(key)) continue;      /* 已经到货或正在飞 */
+    IDL_IMG.fly++;
+    const im = new Image();
+    im.decoding = 'async';
+    im.onload = () => {
+      IDL_IMG.fly--; IDL_IMG.ver++;
+      IDL_IMG.cache.set(key, im);
+      if (IDL_IMG.cache.size > IDL_IMG_KEEP){    /* 只留最近的，别把内存吃光 */
+        let n = 0;
+        for (const k of IDL_IMG.cache.keys()){
+          if (n++ >= 400) break;
+          if (!IDL_IMG.cache.get(k)) continue;   /* 跳过还在飞的占位 */
+          IDL_IMG.cache.delete(k);
+        }
+      }
+      idImgDrawSoon(); idImgPump();
+    };
+    im.onerror = () => { IDL_IMG.fly--; IDL_IMG.cache.set(key, null); idImgPump(); };
+    im.src = '/' + IDL_DIR + '/' + key + '.jpg';
+  }
+}
+function idImgFor(id, f){
+  const key = f + '_' + id;
+  const hit = IDL_IMG.cache.get(key);
+  if (hit !== undefined) return (hit && hit.complete && hit.naturalWidth) ? hit : null;
+  IDL_IMG.cache.set(key, null);                  /* 占位：同一个格子不重复入队 */
+  IDL_IMG.q.push(key);
+  idImgPump();
+  return null;
+}
+
+/* ---------- 在时间轴上画身份标注轨道 ----------
+   口径跟「视频」轨道的缩略图（drawThumbs）一致：
+   - 步长按缩放从 IDL_FRAME_STEPS 里挑一档，保证「步长 × 每秒像素」不窄于 IDL_CW；
+   - 每格取这一格时间窗里的帧，缩略图**撑满轨道高度、宽度一律 = 高度 × 1/4**，
+     源图更宽的裁掉两侧、更瘦的横向拉伸 —— 一行里所有格子一样高一样宽；
+   - 帧号 → 时间轴时间要过 TL()（主轨可能有偏移），别直接拿 f/fps 当时间轴时间。 */
+function idStepFrames(pxPerSec){
+  const need = (IDL_CW + 2) * IDL.fps / Math.max(1e-9, pxPerSec);
+  for (const s of IDL_FRAME_STEPS) if (s >= need) return s;
+  return IDL_FRAME_STEPS[IDL_FRAME_STEPS.length - 1];
+}
+/* 这一格（时间窗 [lt, lt+stepT)）里属于这一行的帧。
+   ★ 严格按格子自己的时间窗取，窗口里一帧都没有就是空格 —— 不借邻格的帧。
+     否则右键「这一格起归某人」之后，窗里剩下的那几帧还会把这格画在原处，
+     看起来就像「这一格没移走」。返回值：
+       a = 窗口里最早的那一帧（右键切分就切在这里，所以整格干净地搬走）
+       f = 这一行的、离格中心最近的那一帧（拿它做缩略图和「跳到这一帧」）
+       id = 窗口里最早那一帧所属的追踪号（这一格归它画） */
+function idFrameInCell(who, lt, stepT){
+  const arr = IDL.laneAt ? IDL.laneAt[who] : null;
+  if (!arr || !arr.length) return null;
+  const f0 = Math.round(lt * IDL.fps), f1 = Math.round((lt + stepT) * IDL.fps) - 1;
+  let lo = 0, hi = arr.length;                    /* 第一个 f >= f0 */
+  while (lo < hi){ const m = (lo + hi) >> 1; if (arr[m].f < f0) lo = m + 1; else hi = m; }
+  if (lo >= arr.length || arr[lo].f > f1) return null;
+  const head = arr[lo];
+  const fc = (lt + stepT * 0.5) * IDL.fps;
+  let best = head;
+  const dm = IDL.dup ? IDL.dup[who] : null;
+  let dup = null;                                 /* 这一格里有「同一帧两个号」→ 记最早那一处 */
+  for (let j = lo; j < arr.length && arr[j].f <= f1; j++){
+    const e = arr[j];
+    if (e.id === head.id && Math.abs(e.f - fc) < Math.abs(best.f - fc)) best = e;
+    if (!dup && dm && dm.has(e.f)) dup = {f: e.f, ids: dm.get(e.f)};
+  }
+  if (dup){
+    /* 每个号在这一格里的切点（最早帧）和代表帧（离格中心最近）——右键选完要用 */
+    const parts = {};
+    for (let j = lo; j < arr.length && arr[j].f <= f1; j++){
+      const e = arr[j];
+      const p = parts[e.id];
+      if (!p) parts[e.id] = {id: e.id, a: e.f, f: e.f};
+      else if (Math.abs(e.f - fc) < Math.abs(p.f - fc)) p.f = e.f;
+    }
+    dup.parts = parts;
+  }
+  return {id: head.id, f: best.f, a: head.f, dup};
+}
+/* 画布命中：鼠标底下是哪一格（给右键菜单 / 左键跳帧 / 悬停高亮共用） */
+function idCellAt(x, y){
+  if (!IDL.show || !IDL.ready) return null;
+  const ln = (geom().idl || []).find(l => y >= l.y && y <= l.y + l.h);
+  if (!ln || x < PADL || x > W - PADR) return null;
+  const pxPerSec = (W - PADL - PADR) / Math.max(1e-6, D.span);
+  const step = idStepFrames(pxPerSec), stepT = step / IDL.fps;
+  const cellLt = Math.floor((tOf(x) - OFF0()) / stepT) * stepT;
+  const hit = idFrameInCell(ln.who, cellLt, stepT);
+  /* a：这一格的切点（右键「这一格（含）之后归谁」就切在这儿）；f：缩略图/跳帧用
+     dup：这一格里有「同一帧两个号」（半身框 + 全身框）→ 画警告三角 / 右键先选一个 */
+  return hit ? {who: ln.who, id: hit.id, f: hit.f, a: hit.a, dup: hit.dup,
+                y: ln.y, h: ln.h} : null;
+}
+/* 缩略图轨道走 laneCached：播放/悬停时不会每帧重画，只有视窗、标注、图片到货才重画 */
+function idCacheLane(ln){
+  const hov = (hoverX !== null && hoverY !== null) ? idCellAt(hoverX, hoverY) : null;
+  const hovKey = (hov && hov.who === ln.who) ? (hov.id + ':' + hov.f) : '';
+  laneCached('idl' + ln.who, ln,
+    [ln.who, D.view0, D.span, Math.round(W), IDL.rev, IDL_IMG ? IDL_IMG.ver : 0,
+     IDL.ready, IDL.cur, (IDL.laneAt[ln.who] || []).length, OFF0(), hovKey],
+    () => idPaintLane(ln, hovKey));
+}
+function idPaintLane(ln, hovKey){
+  const who = ln.who, y = ln.y, h = ln.h;
+  const isCur = who === IDL_CUR;
+  ctx.fillStyle = '#0c1015'; ctx.fillRect(0, y, PADL, h);              /* 左栏 */
+  ctx.fillStyle = isCur ? '#151b22' : '#131920';
+  ctx.fillRect(PADL, y, Math.max(0, W - PADL - PADR), h);              /* 轨道底 */
+  ctx.fillStyle = isCur ? '#6b7787' : (IDL_COLORS[who] || '#6b7787');  /* 人色条 */
+  ctx.fillRect(PADL - 4, y, 3, h);
+  // 名字 + 段数/帧数
+  const nmTxt = isCur ? (IDL.cur === null ? '当前轨迹' : ('当前 #' + IDL.cur))
+                      : (IDL.names[who] || ('人物' + (who + 1)));
+  ctx.font = '11px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = isCur ? '#9fb0c4' : (IDL_COLORS[who] || '#c8d2e0');
+  let nm = nmTxt;
+  while (nm.length > 1 && ctx.measureText(nm).width > PADL - LABX - 26) nm = nm.slice(0, -1);
+  ctx.fillText(nm, LABX, y + h / 2 - 6);
+  const arr = IDL.laneAt ? (IDL.laneAt[who] || []) : [];
+  ctx.font = '9.5px "Segoe UI",sans-serif'; ctx.fillStyle = '#7d8896';
+  const sub = !IDL.ready
+      ? (IDL.err ? '载入失败' : '载入中…')
+      : (arr.length ? ((IDL.laneSeg[who] || 0) + ' 段 / ' + arr.length + ' 帧') : '（空）');
+  ctx.fillText(sub, LABX, y + h / 2 + 6);
+  if (!IDL.ready || !arr.length) return;
+
+  const pxPerSec = (W - PADL - PADR) / Math.max(1e-6, D.span);
+  const step = idStepFrames(pxPerSec), stepT = step / IDL.fps;
+  const cellW = stepT * pxPerSec;
+  /* ★ 缩略图统一规格：高度撑满轨道，宽度一律 = 高度 × IDL_AR(1/4)。
+     之前是「装得下就行」（contain），于是宽框的人被压矮、窄框的人顶满，
+     一行里高低不齐。现在改成固定框 + 中间裁掉两侧多出来的部分（头脚一定保住）。 */
+  const th = h;
+  const tw = Math.max(6, Math.round(th * IDL_AR));
+  const off = OFF0();
+  const lt0 = Math.floor((D.view0 - off) / stepT) * stepT;
+  const lt1 = D.view0 + D.span - off;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(PADL, y, Math.max(0, W - PADL - PADR), h); ctx.clip();
+  let lastId = null;
+  for (let lt = lt0; lt < lt1 + stepT; lt += stepT){
+    const x0 = xOf(lt + off);
+    if (x0 + cellW < PADL) continue;
+    if (x0 > W - PADR) break;
+    const hit = idFrameInCell(who, lt, stepT);
+    if (!hit){ lastId = null; continue; }
+    const bx = Math.round(x0 + (cellW - tw) / 2), cy = y;
+    // 换号的地方画一根细竖线：一眼看出「这一行在哪被切成了几条轨迹」
+    if (lastId !== hit.id){
+      ctx.fillStyle = 'rgba(150,170,200,.5)';
+      ctx.fillRect(Math.round(x0), y + 2, 1, h - 4);
+    }
+    const img = idImgFor(hit.id, hit.f);
+    if (img && img.naturalWidth && img.naturalHeight){
+      const iw = img.naturalWidth, ih = img.naturalHeight;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(bx, cy, tw, th); ctx.clip();
+      if (iw >= ih * IDL_AR){                 /* 源图比 1:4 宽 → 两侧各裁掉一点，头脚不动 */
+        const sw = ih * IDL_AR;
+        ctx.drawImage(img, (iw - sw) / 2, 0, sw, ih, bx, cy, tw, th);
+      } else {                                /* 比 1:4 还瘦（侧身远人）→ 横向放大填满，高度仍占满 */
+        ctx.drawImage(img, 0, 0, iw, ih, bx, cy, tw, th);
+      }
+      ctx.restore();
+      /* 一格一根极细的亮边：暗背景的裁图（远人、深色地板）容易跟轨道底色糊成一片，
+         看上去像「这一格矮了一截」。描边之后所有格子都是一个规格的方格，一眼可比。 */
+      ctx.fillStyle = 'rgba(170,190,215,.14)';
+      ctx.fillRect(bx, cy, 1, th);
+      ctx.fillRect(bx + tw - 1, cy, 1, th);
+      ctx.fillRect(bx + 1, cy + th - 1, tw - 2, 1);
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,.055)';            /* 还没到货（或图缺）的占位 */
+      ctx.fillRect(bx, cy, tw, th);
+    }
+    // 每段的头一格点一个小号牌（贴在脚下，不挡脸）。格宽只比缩略图宽一点点，
+    // 号牌宽度就按格子收：「#8」约 10 px，正好塞进 12 px 的格子里。
+    if (lastId !== hit.id && cellW >= tw + 1){
+      const lb = '#' + hit.id;
+      ctx.font = '8.5px "Segoe UI",sans-serif'; ctx.textBaseline = 'middle';
+      const lw = Math.min(ctx.measureText(lb).width, tw);
+      if (cellW >= lw + 1){
+        ctx.save();
+        ctx.beginPath(); ctx.rect(bx, cy, tw, th); ctx.clip();
+        ctx.fillStyle = 'rgba(8,12,16,.82)';
+        ctx.fillRect(bx, cy + th - 11, tw, 11);
+        ctx.fillStyle = '#c3d2e4';
+        ctx.fillText(lb, bx + 1, cy + th - 5.5);
+        ctx.restore();
+      }
+    }
+    lastId = hit.id;
+    if (hit.dup){
+      /* ⚠ 这一格同一帧有两个号（半身框 + 全身框）：只画得出一个缩略图，另一个点不到。
+         三角打在格子上沿；左键按住两个一起放大，右键先选一个。
+         ★ 用户要求「大而醒目」：占满格宽（12 px）、高 ~11 px、纯亮黄 + 黑边，
+           压住格子顶部一小条（约 1/4 高度）——认人靠按住左键的 8× 视图，不靠这 12 px。 */
+      const sw = tw;                             /* 占满格宽（正常 12 px） */
+      if (tw >= 6){
+        const tx = bx + (tw - sw) / 2, ty = cy;
+        ctx.beginPath();
+        ctx.moveTo(tx + sw / 2, ty);
+        ctx.lineTo(tx + sw, ty + sw * 0.94);
+        ctx.lineTo(tx, ty + sw * 0.94);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(255,210,20,.97)'; ctx.fill();
+        ctx.lineWidth = 1.4; ctx.strokeStyle = 'rgba(8,12,16,.95)'; ctx.stroke();
+        /* 三角里的「!」：竖条 + 点，12 px 宽也读得出来 */
+        const cx0 = tx + sw / 2;
+        ctx.fillStyle = '#1a1c1f';
+        ctx.fillRect(cx0 - Math.max(0.9, sw * 0.075), ty + sw * 0.26,
+                     Math.max(1.8, sw * 0.15), sw * 0.34);
+        ctx.fillRect(cx0 - Math.max(0.9, sw * 0.075), ty + sw * 0.68,
+                     Math.max(1.8, sw * 0.15), Math.max(1.6, sw * 0.13));
+      }
+    }
+    if (hovKey && hovKey === (hit.id + ':' + hit.f)){
+      ctx.strokeStyle = '#f5c518'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx + .75, cy + .75, tw - 1.5, th - 1.5);
+    }
+  }
+  ctx.restore();
+}
+/* 标注改动后统一走这里：重算每行的帧、让画布缓损失效、落盘 */
+function idRefresh(){
+  IDL.rev++;
+  idRecompute();
+  idStatus(); idSave();
+  fitCanvas();
+}
+
+function idPushUndo(){
+  IDL.undo.push(JSON.stringify({assign: IDL.assign, names: IDL.names}));
+  if (IDL.undo.length > 60) IDL.undo.shift();
+}
+/* ★ 核心动作：帧号 f（含）之后的所有帧，归到 who 这个轨道 */
+function idAssign(id, f, who){
+  const segs = IDL.assign[id];
+  if (!segs){ toast('这条轨迹还没载入'); return; }
+  const i = segs.findIndex(s => f >= s.f0 && f <= s.f1);
+  if (i < 0){ toast('这一帧不在这条轨迹里'); return; }
+  const s = segs[i];
+  if (s.who === who) return;
+  idPushUndo();
+  const rest = {f0: s.f0, f1: f - 1, who: s.who};
+  const tail = {f0: f, f1: s.f1, who};
+  const arr = segs.slice();
+  arr.splice(i, 1, ...(rest.f1 >= rest.f0 ? [rest] : []), tail);
+  IDL.assign[id] = idMerge(arr);
+  idRefresh();
+}
+function idUndo(){
+  const s = IDL.undo.pop();
+  if (!s){ toast('没有可撤销的操作'); return; }
+  const o = JSON.parse(s);
+  IDL.assign = o.assign;
+  IDL.names = o.names;
+  idRefresh();
+  toast('已撤销');
+}
+function idRename(who){
+  const cur = IDL.names[who] || ('人物' + (who + 1));
+  const v = prompt('给这个人物轨道起个名字（填同一个人时用同一个名字）', cur);
+  if (v == null) return;
+  const nm = String(v).trim().slice(0, 24);
+  if (!nm) return;
+  idPushUndo();
+  IDL.names[who] = nm;
+  idRefresh();
+}
+function idSeekFrame(f){
+  /* 帧号是「视频本地」的：升到时间轴时间再定位（主轨可能有偏移） */
+  D.playTo = null;
+  seekProject(TL(f / IDL.fps));
+  D.userSeekHold = true;
+  tickTracks(true); draw();
+}
+/* ---------- 左键按住缩略图：8× 原图预览 + 半透明框 / 骨架 ----------
+   轨道上的缩略图只有 ~12 px 宽，认衣领、鞋、发色根本不够。按住左键就在鼠标旁边
+   把这一框铺成 8 倍（源图 64 px 高 → 512 px），并把这一帧的 bbox 和 17 个关键点
+   半透明叠上去：一眼能确认「这一格里到底是不是这个人」，不用来回缩放时间轴。
+   ★ 框/骨架用的是 pose_tracks_<变体>.json —— 就是缩略图裁图的那一版，
+     所以框和画面必定同源；两版号混了的时候 idCheckStale 已经在工具栏染红了。
+   ★ 两级清晰度：先画手边这张 64 px 缩略图（0 ms 出场），同时按窗口去 /api/thumb
+     从原片裁一张高清的（~0.4 s，落盘缓存过就 20 ms），到货后原地换掉。
+     高清也是「按这一框的归一化窗口裁」，跟缩略图同一个窗口，位置不会跳。
+   浮层 pointer-events:none，不接管指针 → 右键菜单和点击跳帧都不受影响。 */
+const IDL_ZOOM = 8;                  /* 8×：512 px 高，够看清鞋/发色/衣领 */
+const IDL_KP_Q = 0.25;               /* 关键点置信度低于这个不画（别在画面上撒鬼影） */
+/* COCO 17 点的连接关系（0 鼻 / 5-6 肩 / 7-8 肘 / 9-10 腕 / 11-12 髋 / 13-14 膝 / 15-16 踝） */
+const IDL_KP_LINK = [[15,13],[13,11],[16,14],[14,12],[11,12],[5,11],[6,12],[5,6],
+                     [5,7],[6,8],[7,9],[8,10],[0,1],[0,2],[1,3],[2,4]];
+var IDL_KP = {p: null, st: 0, byF: null, err: '', path: ''};  /* st: 0 未取 / 1 在取 / 2 就绪 / 3 失败 */
+var IDL_ZC = {map: new Map(), keep: 60, t: null, n: 0};      /* 高清裁图：缓存 + 待发定时器 */
+var IDL_ZP = {cx: 0, cy: 0};         /* 浮层这次摆在哪（换图后尺寸可能变，要重摆） */
+var IDL_ZK = '';                     /* 这次按住的是哪一格（异步回来时靠它判断还按着没） */
+
+/* 关键点只在第一次按住时读一次（10 MB），之后全在内存里。帧号口径跟 prep 一致。
+   读失败（服务端忙/被掐）不锁死：隔 8 秒再按一次会重试。 */
+function idKpLoad(){
+  if (IDL_KP.st === 2) return Promise.resolve();
+  if (IDL_KP.p) return IDL_KP.p;
+  if (IDL_KP.st === 3 && Date.now() - (IDL_KP.at || 0) < 8000) return Promise.resolve();
+  IDL_KP.p = (async () => {
+    IDL_KP.st = 1;
+    let last = null;
+    for (let att = 0; att < 3; att++){        /* 本地服务偶尔会把大响应掐断：重试两次就稳了 */
+      try{
+        const r = await fetch('/sig/pose_tracks_' + IDL_VARIANT + '.json', {cache: 'no-store'});
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const tr = await r.json();
+        const fps = +tr.fps || IDL.fps || 30;
+        const byF = new Map();
+        for (const row of (tr.rows || [])){
+          const m = new Map();
+          for (const d of (row.dets || [])){
+            if (!d.bbox || d.bbox.length < 4) continue;
+            m.set(+d.id, {b: d.bbox, k: d.kpts || null});
+          }
+          if (m.size) byF.set(Math.round(+row.t * fps), m);
+        }
+        if (!byF.size) throw new Error('轨迹落盘里没有检测');
+        IDL_KP.byF = byF;
+        IDL_KP.path = tr.path || '';
+        IDL_KP.st = 2; IDL_KP.err = '';
+        return;
+      }catch(e){
+        last = e;
+        if (att < 2) await new Promise(res => setTimeout(res, 350 * (att + 1)));
+      }
+    }
+    IDL_KP.st = 3; IDL_KP.at = Date.now();
+    IDL_KP.err = (last && last.message) || String(last);
+    IDL_KP.p = null;                   /* 允许下次再试 */
+  })();
+  return IDL_KP.p;
+}
+function idKpOf(f, id){
+  /* ★ 缩略图和轨迹文件不是同一版时不叠框：那是别人的框，画上去等于误导（工具栏已经染红） */
+  if (IDL.stale) return null;
+  const m = IDL_KP.byF && IDL_KP.byF.get(f);
+  return (m && m.get(id)) || null;
+}
+/* 裁图窗口（原片像素）：跟 _t_idlabel_prep.py 一模一样的外扩/取整/贴边夹紧，
+   这样 8× 里的内容就是缩略图里那张图的内容，不是「大概那一块」。 */
+function idZoomCrop(bb){
+  const vw = (video && video.videoWidth) || 1920;
+  const vh = (video && video.videoHeight) || 1080;
+  const x1 = +bb[0], y1 = +bb[1], x2 = +bb[2], y2 = +bb[3];
+  if (!(x2 > x1) || !(y2 > y1)) return null;
+  const w = x2 - x1, h = y2 - y1;
+  let px1 = Math.round((x1 - w * IDL.mx) * vw), px2 = Math.round((x2 + w * IDL.mx) * vw);
+  let py1 = Math.round((y1 - h * IDL.my) * vh), py2 = Math.round((y2 + h * IDL.my) * vh);
+  px1 = Math.max(0, Math.min(vw - 2, px1)); px2 = Math.max(px1 + 2, Math.min(vw, px2));
+  py1 = Math.max(0, Math.min(vh - 2, py1)); py2 = Math.max(py1 + 2, Math.min(vh, py2));
+  return {vw, vh, x: px1, y: py1, w: px2 - px1, h: py2 - py1};
+}
+function idRgba(hex, a){
+  const n = parseInt(String(hex).slice(1), 16);
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+}
+function idLaneColor(who){
+  return (who === IDL_CUR) ? '#c8d2e0' : (IDL_COLORS[who] || '#c8d2e0');
+}
+/* 把一张图按窗口 cr 铺到画布上，再叠半透明框 + 骨架。
+   cr 用原片像素（x,y,w,h 都在 cr.vw/cr.vh 上），所以还原位置是精确的。
+   dets 是**一组**检测：正常 1 个；「同一帧两个号」（半身框 + 全身框）时 2 个，
+   两个框 + 两套骨架都画并各自标号，第一个用人色、第二个用警示黄。 */
+function idZoomPaint(im, cr, dets, who){
+  const el = $('idzoom'), c = $('idzoomc');
+  if (!el || !c || !im) return;
+  if (!cr) cr = {vw: 1, vh: 1, x: 0, y: 0,
+                 w: Math.max(1, im.naturalWidth || 1), h: Math.max(1, im.naturalHeight || 1)};
+  const maxH = Math.max(180, window.innerHeight - 26);
+  const hd = Math.max(80, Math.min(Math.round(IDL.h * IDL_ZOOM), maxH));
+  const wd = Math.max(18, Math.round(hd * cr.w / Math.max(1, cr.h)));
+  if (c.width !== wd || c.height !== hd){ c.width = wd; c.height = hd; }
+  /* ★ 全局 canvas 规则是 width:100%;height:440px，会把浮层里的画布压成
+     「宽随父容器、高固定 440」的样子（4× 那版就被拉变形过）。这里显式钉死像素尺寸。 */
+  c.style.width = wd + 'px';
+  c.style.height = hd + 'px';
+  const cc = c.getContext('2d');
+  cc.imageSmoothingEnabled = true;
+  cc.imageSmoothingQuality = 'high';
+  cc.clearRect(0, 0, wd, hd);
+  cc.drawImage(im, 0, 0, wd, hd);
+  if (!dets || !dets.length) return;
+  const X = xn => (xn * cr.vw - cr.x) / cr.w * wd;
+  const Y = yn => (yn * cr.vh - cr.y) / cr.h * hd;
+  const lw = Math.max(1.4, hd / 260);
+  const labels = idDetsLabels(dets);
+  for (let n = 0; n < dets.length; n++){
+    const det = dets[n];
+    const col = (dets.length > 1) ? (n === 0 ? idLaneColor(who) : '#f5c518') : idLaneColor(who);
+    /* 骨架：先描一层暗底，再叠半透明色 —— 白衣服上也不至于看不见 */
+    const kp = det.k;
+    if (kp && kp.length >= 17){
+      const P = kp.map(p => ({x: X(p[0]), y: Y(p[1]), q: +p[2] || 0}));
+      const ok = P.map(p => p.q >= IDL_KP_Q);
+      const seg = (a, b, ww, st) => {
+        cc.lineWidth = ww; cc.strokeStyle = st; cc.lineCap = 'round';
+        cc.beginPath(); cc.moveTo(P[a].x, P[a].y); cc.lineTo(P[b].x, P[b].y); cc.stroke();
+      };
+      for (const [a, b] of IDL_KP_LINK) if (ok[a] && ok[b]) seg(a, b, lw + 1.8, 'rgba(0,0,0,0.26)');
+      for (const [a, b] of IDL_KP_LINK) if (ok[a] && ok[b]) seg(a, b, lw, idRgba(col, 0.60));
+      const r = Math.max(1.6, hd / 160);
+      for (let i = 0; i < 17; i++){
+        if (!ok[i]) continue;
+        cc.beginPath(); cc.arc(P[i].x, P[i].y, r, 0, 6.2832);
+        cc.fillStyle = 'rgba(6,10,14,0.34)'; cc.fill();
+        cc.lineWidth = Math.max(1, lw * 0.7);
+        cc.strokeStyle = idRgba(col, 0.92); cc.stroke();
+      }
+    }
+    /* 框：虚线半透明。实线会把身体边缘糊住；虚线既看得出边界，又留得住人 */
+    const b = det.b;
+    const x1 = X(b[0]), y1 = Y(b[1]), x2 = X(b[2]), y2 = Y(b[3]);
+    cc.setLineDash([]);
+    cc.lineWidth = lw + 2.4; cc.strokeStyle = 'rgba(0,0,0,0.28)';
+    cc.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    cc.setLineDash([Math.max(4, hd / 40), Math.max(3, hd / 72)]);
+    cc.lineWidth = lw + 0.8; cc.strokeStyle = idRgba(col, 0.86);
+    cc.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    cc.setLineDash([]);
+    /* 两个框叠在一起光看线分不清：各自在框的左上角标「#号 全身/半身」 */
+    if (dets.length > 1){
+      const fs = Math.max(10, Math.round(hd / 40));
+      cc.font = '600 ' + fs + 'px "Segoe UI",sans-serif';
+      cc.textBaseline = 'top';
+      const tx = x1 + 2, ty = Math.max(1, Math.min(y1 - fs - 3, hd - fs - 2));
+      cc.lineWidth = 3; cc.strokeStyle = 'rgba(6,10,14,0.75)';
+      cc.strokeText(labels[n], tx, ty);
+      cc.fillStyle = col; cc.fillText(labels[n], tx, ty);
+    }
+  }
+}
+/* 「#13 半身」这种标签：同组里高的是全身、矮的是半身；差得不多就只写框高 */
+function idDetsLabels(dets){
+  const hs = dets.map(d => +d.b[3] - +d.b[1]);
+  const mx = Math.max.apply(null, hs), mn = Math.min.apply(null, hs);
+  const same = (mx - mn) < 0.04;
+  return dets.map((d, i) => {
+    if (dets.length === 1) return '#' + d.id;
+    if (same) return '#' + d.id + ' ' + Math.round(hs[i] * 100) + '%';
+    return '#' + d.id + (hs[i] >= mx - 1e-9 ? ' 全身' : ' 半身');
+  });
+}
+/* 这一格要放大的是哪几个框：正常 1 个；有 dup 且两个号在这一帧都有框就是 2 个 */
+function idZoomDets(hit){
+  if (IDL.stale) return null;
+  const dup = hit.dup;
+  if (dup && dup.ids && dup.ids.length > 1){
+    const out = [];
+    for (const id of dup.ids.slice().sort((a, b) => a - b)){
+      const d = idKpOf(dup.f, id);
+      if (d) out.push({id: id, f: dup.f, b: d.b, k: d.k});
+    }
+    if (out.length > 1) return out;
+  }
+  const d = idKpOf(hit.f, hit.id);
+  return d ? [{id: hit.id, f: hit.f, b: d.b, k: d.k}] : null;
+}
+function idUnionBB(dets){
+  let x1 = 9, y1 = 9, x2 = -9, y2 = -9;
+  for (const d of dets){
+    x1 = Math.min(x1, +d.b[0]); y1 = Math.min(y1, +d.b[1]);
+    x2 = Math.max(x2, +d.b[2]); y2 = Math.max(y2, +d.b[3]);
+  }
+  return [x1, y1, x2, y2];
+}
+function idZoomKey(hit){
+  return hit.id + '|' + hit.f + '|' +
+         (hit.dup ? hit.dup.f + ':' + hit.dup.ids.join('-') : '');
+}
+/* 手上那张 64 px 缩略图：优先用「dup 那一帧」的框图（框和画面同步）；
+   那张还没请求过就退回这一格自己那张（只铺图、不叠框，免得框和画面差半秒）。 */
+function idZoomFirst(hit, dets){
+  if (dets) for (const d of dets){
+    const im = idImgFor(d.id, d.f);
+    if (im) return {im: im, b: d.b, det: d};
+  }
+  const im = idImgFor(hit.id, hit.f);
+  if (!im) return null;
+  const d = idKpOf(hit.f, hit.id);
+  return {im: im, b: d ? d.b : null,
+          det: d ? {id: hit.id, f: hit.f, b: d.b, k: d.k} : null};
+}
+/* 先把手上那张 64 px 缩略图铺出来（0 ms 出场）：多框时只画第一个框自己的窗口 ——
+   手上这张图就是那个框的裁图，硬套并集窗口会错位；高清那张到了再换并集视图。 */
+function idZoomRender(hit){
+  const dets = idZoomDets(hit);
+  const f = idZoomFirst(hit, dets);
+  if (!f) return false;
+  const cr = f.b ? idZoomCrop(f.b) : null;
+  idZoomPaint(f.im, cr, (cr && f.det) ? [f.det] : null, hit.who);
+  return !!cr;
+}
+function idZoomPlace(cx, cy){
+  const el = $('idzoom'), c = $('idzoomc');
+  if (!el || !c) return;
+  IDL_ZP.cx = cx; IDL_ZP.cy = cy;
+  const w = c.width, hh = c.height, pad = 14;
+  let left = cx + pad;
+  if (left + w + 2 > window.innerWidth - 4) left = Math.max(4, cx - pad - w);
+  let top = cy - hh / 2;
+  top = Math.max(4, Math.min(top, window.innerHeight - hh - 6));
+  el.style.left = Math.round(left) + 'px';
+  el.style.top = Math.round(top) + 'px';
+}
+/* 高清裁图：按同一个窗口去原片抽一张（服务端 /api/thumb 带 crop，落盘缓存）。
+   延迟 150 ms 再发 —— 只是「点一下跳帧」的短按不该白起一个 ffmpeg。 */
+function idZoomCrisp(hit){
+  const dets = idZoomDets(hit);
+  if (!dets || !dets.length) return;
+  const cr = idZoomCrop(idUnionBB(dets));      /* 多框时用并集窗口，两个框都在画面里 */
+  if (!cr) return;
+  const key = dets.map(d => d.id).join('-') + '|' + dets[0].f + '|' +
+              cr.x + ',' + cr.y + ',' + cr.w + ',' + cr.h;
+  const got = IDL_ZC.map.get(key);
+  if (got){
+    if (got.complete && got.naturalWidth) idZoomPaint(got, cr, dets, hit.who);
+    return;
+  }
+  if (IDL_ZC.n >= 2) return;
+  /* 取原片像素宽（不放大），太高时按 560 px 压一下：8× 只放到 512，多取没用 */
+  const want = Math.min(cr.w, 560 * cr.w / Math.max(1, cr.h));
+  const wq = Math.max(64, Math.min(480, Math.round(want)));
+  const p = IDL_KP.path || D.path;
+  if (!p) return;
+  const nu = cr.x / cr.vw, nv = cr.y / cr.vh, nw = cr.w / cr.vw, nh = cr.h / cr.vh;
+  const url = '/api/thumb?path=' + encodeURIComponent(p) +
+              '&t=' + (dets[0].f / IDL.fps).toFixed(2) + '&w=' + wq +
+              '&crop=' + [nu, nv, nw, nh].map(v => v.toFixed(4)).join(',');
+  const img = new Image();
+  IDL_ZC.n++;
+  IDL_ZC.map.set(key, img);
+  while (IDL_ZC.map.size > IDL_ZC.keep) IDL_ZC.map.delete(IDL_ZC.map.keys().next().value);
+  img.onload = () => {
+    IDL_ZC.n--;
+    if (IDL_ZK === idZoomKey(hit) && $('idzoom').style.display === 'block'){
+      idZoomPaint(img, cr, dets, hit.who);
+      idZoomPlace(IDL_ZP.cx, IDL_ZP.cy);       /* 并集窗口比单框宽，位置要重摆 */
+    }
+  };
+  img.onerror = () => { IDL_ZC.n--; IDL_ZC.map.delete(key); };
+  img.src = url;
+}
+function idZoomShow(hit, cx, cy){
+  const el = $('idzoom');
+  if (!el || !hit) return;
+  if (IDL_ZC.t){ clearTimeout(IDL_ZC.t); IDL_ZC.t = null; }
+  const key = idZoomKey(hit);
+  IDL_ZK = key;
+  const dets = idZoomDets(hit);
+  const first = idZoomFirst(hit, dets);
+  if (!first){ idZoomHide(); return; }     /* 图还没到货：别弹个空框 */
+  const cr0 = first.b ? idZoomCrop(first.b) : null;
+  idZoomPaint(first.im, cr0, (cr0 && first.det) ? [first.det] : null, hit.who);
+  el.style.display = 'block';
+  idZoomPlace(cx, cy);
+  /* 关键点第一次要读 10 MB：到货后（还按着同一格）补上框/骨架，再换高清那张 */
+  idKpLoad().then(() => {
+    if (!el.style.display || el.style.display === 'none') return;
+    if (IDL_ZK !== key) return;
+    idZoomRender(hit);
+    if (!IDL_ZC.t) IDL_ZC.t = setTimeout(() => { IDL_ZC.t = null; idZoomCrisp(hit); }, 150);
+  });
+}
+function idZoomHide(){
+  const el = $('idzoom');
+  if (IDL_ZC.t){ clearTimeout(IDL_ZC.t); IDL_ZC.t = null; }
+  if (el && el.style.display !== 'none') el.style.display = 'none';
+}
+/* a = 这一格的切点（格子时间窗里最早的那一帧）；f = 缩略图/跳帧用的那一帧。
+   ★ 切必须切在 a 上，不能切在 f 上：f 是格中心附近，切在 f 会让这一格前半截
+     留在原处，右键之后「这一格没移走」。 */
+function idMenu(x, y, id, f, a){
+  const cut = (a === undefined) ? f : a;
+  const t = f / IDL.fps;
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'head';
+  head.textContent = '#' + id + ' · ' + fmt(t) + ' · 这一格（含）之后是：';
+  menu.appendChild(head);
+  const add = (html, fn) => {
+    const d = document.createElement('div');
+    d.innerHTML = html;
+    d.onclick = ev => { ev.stopPropagation(); menu.style.display = 'none'; fn(); };
+    menu.appendChild(d);
+  };
+  for (let p = 0; p < IDL_NP; p++){
+    add('<span style="color:' + IDL_COLORS[p] + '">■</span> ' + idEsc(IDL.names[p]),
+        () => idAssign(id, cut, p));
+  }
+  const sep = document.createElement('div');
+  sep.className = 'sep';
+  menu.appendChild(sep);
+  add('放回「当前轨迹」（这一格含之后）', () => idAssign(id, cut, IDL_CUR));
+  add('▶ 跳到这一帧', () => idSeekFrame(f));
+  const tip = document.createElement('div');
+  tip.className = 'sep';
+  menu.appendChild(tip);
+  const note = document.createElement('div');
+  /* ★ white-space 必须显式盖回 normal：菜单项是 nowrap（标题不折行），
+     说明文字跟着 nowrap 就会被切成半句。 */
+  note.style.cssText = 'color:#7d8896;font-size:11px;padding:3px 8px 5px;max-width:270px;'
+                     + 'line-height:1.45;white-space:normal;cursor:default';
+  note.textContent = '这个号来自 640+256 那一遍追踪；画面叠加层若是 640+320 的号，'
+                   + '同一个人的号会不一样，别拿两个号去比。';
+  menu.appendChild(note);
+  menu.style.display = 'block';
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + 'px';
+}
+
+/* 「这一格同一帧有两个号」时的第一层菜单：先选一个号，再走原来的右键菜单。
+   两个框怎么分：同组里框高的是「全身」、矮的是「半身」（就是这个坑的成因 ——
+   同一个人被检出了框到脚的和框到腰的两个框），判不出来就只写框高百分比。 */
+function idDupMenu(x, y, ic){
+  const dup = ic.dup;
+  const ids = dup.ids.slice().sort((a, b) => a - b);
+  const info = ids.map(id => {
+    const d = idKpOf(dup.f, id);
+    return {id: id, h: d ? (+d.b[3] - +d.b[1]) : 0,
+            part: (dup.parts && dup.parts[id]) || null};
+  });
+  const hs = info.map(e => e.h).filter(h => h > 0);
+  const mx = hs.length ? Math.max.apply(null, hs) : 0;
+  const mn = hs.length ? Math.min.apply(null, hs) : 0;
+  const same = !hs.length || (mx - mn) < 0.04;
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'head';
+  head.textContent = fmt(dup.f / IDL.fps) + ' 这一帧有 ' + ids.length + ' 个框，先选要操作哪个：';
+  menu.appendChild(head);
+  const add = (html, fn) => {
+    const d = document.createElement('div');
+    d.innerHTML = html;
+    d.onclick = ev => { ev.stopPropagation(); menu.style.display = 'none'; fn(); };
+    menu.appendChild(d);
+  };
+  for (const e of info){
+    let kind = '';
+    if (e.h > 0){
+      const pct = '（框高 ' + Math.round(e.h * 100) + '%）';
+      kind = same ? pct : (Math.abs(e.h - mx) < 1e-9 ? ' · 全身' + pct : ' · 半身' + pct);
+    }
+    const p = e.part;
+    add('#' + e.id + kind, () => idMenu(x, y, e.id, p ? p.f : ic.f, p ? p.a : ic.a));
+  }
+  const sep = document.createElement('div');
+  sep.className = 'sep';
+  menu.appendChild(sep);
+  const note = document.createElement('div');
+  note.style.cssText = 'color:#7d8896;font-size:11px;padding:3px 8px 5px;max-width:280px;'
+                     + 'line-height:1.45;white-space:normal;cursor:default';
+  note.textContent = '同一个人被检出了两个框（半身 + 全身），都归到这一行之后就只能看见一个。'
+                   + '选完会弹原来的菜单；按住左键可以两个一起放大看。';
+  menu.appendChild(note);
+  menu.style.display = 'block';
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + 'px';
+}
+function idLaneMenu(who, x, y){
+  const isCur = who === IDL_CUR;
+  menu.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'head';
+  head.textContent = isCur
+      ? ('当前轨迹' + (IDL.cur === null ? '（空）' : ' #' + IDL.cur))
+      : ('人物轨道 · ' + (IDL.names[who] || ''));
+  menu.appendChild(head);
+  const add = (html, fn) => {
+    const d = document.createElement('div');
+    d.innerHTML = html;
+    d.onclick = ev => { ev.stopPropagation(); menu.style.display = 'none'; fn(); };
+    menu.appendChild(d);
+  };
+  if (!isCur){
+    add('改名…', () => idRename(who));
+    add('把这一行的帧全部放回「当前轨迹」', () => idLaneClear(who));
+  } else {
+    add('▶ 跳到当前轨迹的开头', () => {
+      const a = IDL.laneAt[IDL_CUR] || [];
+      if (a.length) idSeekFrame(a[0].f); else toast('当前轨迹是空的');
+    });
+  }
+  add((IDL.show ? '收起' : '展开') + '身份标注轨道', () => idSetFold(IDL.show));
+  menu.style.display = 'block';
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + 'px';
+}
+/* 把某个人物轨道上的帧全部放回「当前轨迹」（只改标注，不动别的） */
+function idLaneClear(who){
+  const arr = IDL.laneAt[who] || [];
+  if (!arr.length) return toast('这一行是空的');
+  idPushUndo();
+  for (const id of new Set(arr.map(c => c.id))){
+    const segs = IDL.assign[id] || [];
+    IDL.assign[id] = idMerge(segs.map(s => s.who === who ? {f0: s.f0, f1: s.f1, who: IDL_CUR} : s));
+  }
+  idRefresh();
+  toast('已放回「当前轨迹」（' + arr.length + ' 帧）');
+}
+
+/* 只有「当前这一版轨迹里存在的号」才允许存盘。
+   2026-12-09 17:31 的事故：一个还开着旧代码的标签页把上一版 45 个号的人标写回了磁盘，
+   新轨迹只有 30 个号 ⇒ 打开页面时绝大多数名字对不上，看着像「标注全丢了」。
+   号集合对不上就是两版编号，宁可拒存，也不能混着写。 */
+function idForeign(d){
+  if (!d || !d.assign || !IDL.ids.length) return false;
+  const ok = new Set(IDL.ids);
+  return Object.keys(d.assign).some(k => !ok.has(+k));
+}
+function idPayload(){
+  const asg = {};
+  for (const k of Object.keys(IDL.assign)){
+    if (!IDL.ids.length || IDL.byId[+k]) asg[k] = IDL.assign[k];
+  }
+  return {schema: 1, variant: IDL_VARIANT, fps: IDL.fps, h: IDL.h,
+          names: IDL.names, assign: asg, updated: new Date().toISOString(),
+          src_bytes: (IDL.idxFp && IDL.idxFp.bytes) || 0};
+}
+/* 随时保存：每一次改动先把内存里的 IDL.assign 当唯一真相，再延迟 0.5 s 落磁盘。
+   ★ 2026-12-09《项目管理任务书》一期：**浏览器副本取消**，只留内存。
+   12-09 事故就是一个还开着旧代码的标签页，把 localStorage 里那份 45 号人标写回了磁盘；
+   正本只有两处：项目文件里的 idlabel（§4.6 正本）和磁盘上 labels/ 那份（缓冲）。
+   内存刷新即弃 —— 但磁盘那份在改动后 0.5 s 就写好了，丢了也能从项目文件里补回来。 */
+function idSave(){
+  const p = idPayload();
+  clearTimeout(IDL.saveT);
+  IDL.saveT = setTimeout(() => idSaveDisk(p), 500);
+}
+async function idSaveDisk(p){
+  try{
+    const r = await fetch('/api/identity_labels/save', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({variant: IDL_VARIANT, data: p})});
+    const j = await r.json().catch(() => ({}));
+    IDL.diskOK = !!(j && j.ok);
+    IDL.diskErr = (j && !j.ok && j.error) ? String(j.error) : '';
+    if (j && j.ok) IDL.diskAt = j.saved || '';
+  }catch(e){ IDL.diskOK = false; }
+  idStatus();
+}
+function idApply(d){
+  if (!d || !d.assign) return false;
+  if (Array.isArray(d.names)){
+    IDL.names = IDL_DEF_NAMES.map((x, i) => String((d.names[i] || x)).slice(0, 24));
+  }
+  for (const k of Object.keys(d.assign)){
+    const id = +k;
+    if (!IDL.byId[id]) continue;
+    const segs = (d.assign[k] || [])
+      .map(s => ({f0: +s.f0, f1: +s.f1, who: +s.who}))
+      .filter(s => isFinite(s.f0) && isFinite(s.f1) && s.f1 >= s.f0 &&
+                   (s.who === IDL_CUR || (s.who >= 0 && s.who < IDL_NP)))
+      .sort((a, b) => a.f0 - b.f0);
+    if (segs.length) IDL.assign[id] = idMerge(segs);
+  }
+  idRecompute();
+  return true;
+}
+async function idLoadSaved(){
+  let disk = null;
+  try{
+    const r = await fetch('/api/identity_labels?variant=' + encodeURIComponent(IDL_VARIANT),
+                          {cache: 'no-store'});
+    const j = await r.json().catch(() => ({}));
+    if (j && j.ok && j.data){ disk = j.data; IDL.diskOK = true; IDL.diskAt = j.saved || ''; }
+    else if (j && j.error === 'not found'){ IDL.diskOK = false; }
+    else if (j && j.error){ IDL.diskErr = String(j.error); }
+  }catch(e){ IDL.diskOK = null; }
+  /* ★ 一期起只认磁盘这一份（浏览器副本已取消，见 idSave）。
+     磁盘上若带着别的编号（号不在本版轨迹里），一律不认：
+     否则会把上一版的人名套到新编号上，看起来和「标注丢了」一样。 */
+  if (disk && idForeign(disk)){
+    console.warn('[人标] 磁盘上这份人标是另一版编号（含本版没有的号），先不认');
+    IDL.diskErr = '磁盘上这份人标是另一版编号（号不在本版轨迹里），没有载入 —— '
+                + '多半是重跑过轨迹，要先按「帧+框」迁移（_t_idlabel_remap_v2.py）';
+    return;
+  }
+  if (disk) idApply(disk);
+}
+async function idLoad(){
+  if (IDL.ready || IDL.loading) return;
+  IDL.loading = true; IDL.err = '';
+  idStatus();
+  try{
+    const r = await fetch('/' + IDL_DIR + '/index.json', {cache: 'no-store'});
+    if (!r.ok) throw new Error('缩略图索引 index.json 读不到（先跑 _t_idlabel_prep.py）');
+    const idx = await r.json();
+    IDL.fps = +idx.fps || 30;
+    IDL.h = +idx.h || 64;
+    IDL.mx = (idx.mx === undefined) ? 0.08 : +idx.mx;
+    IDL.my = (idx.my === undefined) ? 0.03 : +idx.my;
+    /* 这批图是从哪一版轨迹落盘裁的（prep 脚本写进 index.json 的指纹） */
+    IDL.idxFp = {det: +idx.src_n_det || 0, ids: +idx.src_n_ids || 0,
+                 bytes: +idx.src_bytes || 0, mtime: +idx.src_mtime || 0,
+                 gen: idx.generated || ''};
+    IDL.ids = Object.keys(idx.tracks || {}).map(Number).sort((a, b) => a - b);
+    IDL.byId = {};
+    IDL.total = 0;
+    for (const id of IDL.ids){
+      const fs = (idx.tracks[id] || idx.tracks[String(id)] || []).slice().sort((a, b) => a - b);
+      IDL.byId[id] = fs;
+      IDL.total += fs.length;
+    }
+    idResetAssign();
+    await idLoadSaved();
+    IDL.ready = true;
+  }catch(e){ IDL.err = (e && e.message) || String(e); }
+  IDL.loading = false;
+  IDL.rev++;
+  idRecompute();
+  idStatus();
+  fitCanvas();          /* 轨道里要画的帧变了 → 重画一次 */
+  idCheckStale();       /* 顺手核一次：图和画面是不是同一版追踪 */
+  /* 空闲时把关键点（10 MB）先读进来：不然第一次「按住看 8×」要等它，
+     框和骨架会晚半秒才出现。 */
+  setTimeout(() => { try{ idKpLoad(); }catch(e){} }, 1200);
+}
+/* ★ 缩略图/索引必须和当前的 pose_tracks_*.json 同源。
+   2026-12-09 踩的坑：另一会话重跑了 640+256，轨迹落盘从 45 号 / 18642 框变成
+   40 号 / 18606 框，而索引和 18642 张图还是旧的 —— 轨道里画的是旧 #6（梁），
+   画面叠加的却是新编号，点过去「里面没有 #6」，谁也查不出问题在哪。
+   这里比对一次文件元数据（大小 + 修改时间，O(1)，不解析 10 MB 的 json），
+   不一致就把工具条染红、写清楚该跑哪条命令。旧后端没这个接口时静默跳过。 */
+async function idCheckStale(){
+  const fp = IDL.idxFp;
+  if (!fp || !fp.bytes) return;
+  try{
+    const r = await fetch('/api/idlabel/status?variant=' + encodeURIComponent(IDL_VARIANT),
+                          {cache: 'no-store'});
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j && j.ok && j.same === false){
+      IDL.stale = {now: j.now || {}, was: fp};
+      idStatus();
+    }
+  }catch(e){}
+}
+function idStatus(){
+  const m = $('idmeta');
+  if (!m) return;
+  if (IDL.loading){ m.textContent = '载入中…'; return; }
+  if (IDL.err){ m.textContent = '载入失败：' + IDL.err; return; }
+  if (!IDL.ready){ m.textContent = '未载入'; return; }
+  /* 图和轨迹文件不是同一版：这条必须显眼，不能只写在 title 里 */
+  if (IDL.stale){
+    const w = IDL.stale.was, n = IDL.stale.now;
+    m.classList.add('bad');
+    m.textContent = '⚠ 缩略图是旧版（' + (w.ids || '?') + ' 号 / ' + (w.det || '?')
+                  + ' 框），轨迹文件现已是 ' + (n.n_ids || '?') + ' 号 / ' + (n.n_det || '?')
+                  + ' 框 —— 编号全变了，别标！请重跑 _t_idlabel_prep.py --force';
+    m.title = '索引生成于 ' + (w.gen || '?') + '，但 sig/pose_tracks_' + IDL_VARIANT
+            + '.json 在那之后被重跑过（大小 ' + (n.bytes || '?') + ' 字节，'
+            + (n.mtime ? new Date(n.mtime * 1000).toLocaleString() : '?') + '）。\n'
+            + '缩略图里的号来自旧版追踪，画面叠加层是新版，同一个人的号对不上。\n'
+            + '重跑（约 3 分钟）：venv\\Scripts\\python.exe _t_idlabel_prep.py --force';
+    return;
+  }
+  /* 磁盘拒存（多半是「号不属于当前这一版轨迹」）：必须说清原因，
+     不然会一直显示「已存」，其实一个字都没写进去。 */
+  if (IDL.diskErr){
+    m.classList.add('bad');
+    m.textContent = '⚠ 人标没存进磁盘：' + IDL.diskErr;
+    m.title = '页面里的标注还在浏览器缓存里，没写到 labels/。\n'
+            + '按提示刷新页面（Ctrl+F5）让页面重新载入这一版轨迹即可。';
+    return;
+  }
+  m.classList.remove('bad');
+  const done = IDL.ids.filter(id => (IDL.assign[id] || []).every(s => s.who !== IDL_CUR)).length;
+  const disk = IDL.diskOK === true ? ('磁盘 ' + (IDL.diskAt || '已存'))
+             : (IDL.diskOK === false ? '磁盘未启用（重启 8766 后生效；现在只在内存，刷新即丢）' : '磁盘…');
+  m.textContent = '640+256 · ' + IDL.ids.length + ' 号 / ' + IDL.total + ' 框 · 已标完 '
+                + done + '/' + IDL.ids.length + ' 号 · '
+                + (IDL.cur === null ? '全部标完 ✓' : ('当前 #' + IDL.cur)) + ' · ' + disk;
+  m.title = '追踪号来自「人形640+256」那一遍机标。画面叠加层若开的是 640+320，'
+          + '同一个人的号会不一样（例：22.8 秒时 256 是 #7、320 是 #6，框是同一个框）。\n'
+          + '右键轨道里的缩略图 = 这一格（含）之后全归某个人；左键跳到这一帧；双击左栏名字改名。';
+}
+
+function idExport(){
+  const p = idPayload();
+  const blob = new Blob([JSON.stringify(p, null, 1)], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'identity_labels_' + IDL_VARIANT + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('已导出（' + IDL.ids.length + ' 个追踪号的标注）');
+}
+function idSetFold(fold){
+  IDL.show = !fold;
+  const boxx = $('idbox');
+  boxx.classList.toggle('folded', fold);
+  $('idFold').textContent = (fold ? '▸' : '▾') + ' 身份标注';
+  try { uiSet('tl.idOpen', fold ? '0' : '1'); } catch(e){}
+  if (!fold) idLoad();
+  reflowStage();        /* 8 条轨道出现/消失 → 画布高度重算 + 画面区跟着让位 */
+}
+/* 「机标 ~ 声音频谱」整段轨道的展开/收起（默认收起：太占地方）。
+   ★ 那几条轨道上的勾选框（地面活动 / 姿态实验 / 脚点修正）收起后点不到，
+     要用就先展开 —— 别把它们改成「只在展开时才有」的隐形状态。 */
+function setAutoLanes(on, noSave){
+  D.showAuto = !!on;
+  if (!noSave){ try { uiSet('tl.autoLanes', D.showAuto ? '1' : '0'); } catch(e){} }
+  const b = $('tlAutoBtn');
+  if (b){
+    b.textContent = (D.showAuto ? '▾' : '▸') + ' 机标~频谱';
+    b.title = (D.showAuto ? '收起' : '显示') + '「机标 ~ 声音频谱」这一大段轨道'
+            + '（机标回合、人形姿态实验、脚点修正、地面活动、频谱）';
+  }
+  reflowStage();      /* 整段轨道出现/消失 → 画布重算 + 画面区跟着让位 */
+}
+function idInit(){
+  $('idFold').onclick = () => idSetFold(IDL.show);
+  $('idUndo').onclick = idUndo;
+  $('idExport').onclick = () => { if (!IDL.ready) return toast('还没载入'); idExport(); };
+  $('idImport').onclick = () => { if (!IDL.ready) return toast('还没载入'); $('idFile').click(); };
+  $('idClear').onclick = () => {
+    if (!IDL.ready) return toast('还没载入');
+    if (!confirm('清空全部身份标注？（只清这个面板的标注，不动人标）')) return;
+    idPushUndo();
+    idResetAssign(); idRefresh();
+    toast('已清空，人物名字保留');
+  };
+  $('idFile').onchange = e => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      try{
+        const d = JSON.parse(String(rd.result));
+        if (!d || !d.assign) throw new Error('不是本面板导出的文件');
+        idPushUndo();
+        idApply(d); idRefresh();
+        toast('已导入 ' + Object.keys(d.assign).length + ' 个追踪号的标注');
+      }catch(err){ toast('导入失败：' + err.message, 4000); }
+      e.target.value = '';
+    };
+    rd.readAsText(f, 'utf-8');
+  };
+  /* 只在本面板打开、且焦点不在输入框时接管 Ctrl+Z，别抢别的快捷键 */
+  document.addEventListener('keydown', ev => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    if ((ev.key || '').toLowerCase() !== 'z') return;
+    const t = ev.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if ($('idbox').classList.contains('folded')) return;
+    ev.preventDefault();
+    idUndo();
+  });
+  let open = true;
+  try{ open = uiGet('tl.idOpen') !== '0'; }catch(e){}
+  idSetFold(!open);
+  if (open) idSetFold(false);
+  /* 「机标 ~ 声音频谱」默认收起（用户 2026-12-08 要求：太占地方，用按钮切） */
+  let autoOn = false;
+  try{ autoOn = uiGet('tl.autoLanes') === '1'; }catch(e){}
+  setAutoLanes(autoOn, true);
+  $('tlAutoBtn').onclick = () => setAutoLanes(!D.showAuto);
+}
+idInit();
 </script>
+<!-- 左键按住身份标注缩略图时的 4× 原图预览（pointer-events:none，不挡鼠标） -->
+<div id="idzoom"><canvas id="idzoomc"></canvas></div>
 </body>
 </html>

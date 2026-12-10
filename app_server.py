@@ -2931,6 +2931,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_export_manual(q)
         if u.path == '/api/thumb':
             return self.api_thumb(q)
+        if u.path == '/api/identity_labels':
+            return self.api_identity_labels_get(q)
+        if u.path == '/api/idlabel/status':
+            return self.api_idlabel_status(q)
         if u.path == '/api/track/pick':
             return self.api_track_pick()
         if u.path == '/api/slowaudio/status':
@@ -3579,6 +3583,151 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'ok': False, 'error': '写入失败：%s' % e})
         return self._json({'ok': True, 'file': f, 'n_frames': len(rows),
                            'n_det': n_det, 'n_ids': len(ids)})
+
+    def api_identity_labels_save(self, b):
+        """保存身份标注（人工认人）：哪几段追踪号其实是同一个人。
+
+        body: {variant, data:{schema, fps, h, step, names, assign:{id:[{f0,f1,who}]}}}
+        who = -1 表示还没分配，0..6 表示人物轨道序号。
+        只写 labels/identity_labels_<变体>.json，**不碰 app_state / 人标**。
+        """
+        b = b or {}
+        # 人标活文件就落在项目文件夹的 cache/ 里 —— 只读项目一个字节都不能写；
+        # 没打开项目也没有落点（用户口径：工作必须从项目开始）。
+        with PROJ_LOCK:
+            _pp, _ro = PROJECT['path'], bool(PROJECT['readonly'])
+        if not _pp:
+            return self._json({'ok': False, 'error': '还没有打开项目：人标要写进项目文件夹'}, 409)
+        if _ro:
+            return self._json({'ok': False,
+                'error': '这是只读项目：不能写，改动不会保存（项目文件带只读属性）'}, 403)
+        f = identity_labels_file(b.get('variant') or '')
+        if not f:
+            return self._json({'ok': False, 'error': '变体名不合法'})
+        data = b.get('data')
+        if not isinstance(data, dict) or not isinstance(data.get('assign'), dict):
+            return self._json({'ok': False, 'error': '没有标注数据'})
+        # ★ 号集合必须属于当前这一版轨迹，否则拒存。
+        #   2026-12-09 17:31 的事故：一个还开着旧代码的标签页把上一版 45 个号的人标
+        #   写回磁盘，而新轨迹只有 30 个号 —— 再打开页面就像「标注全丢了」。
+        known = pose_track_ids(b.get('variant') or '')
+        if known:
+            bad = []
+            for k in data['assign']:
+                try:
+                    if int(k) not in known:
+                        bad.append(str(k))
+                except (TypeError, ValueError):
+                    bad.append(str(k))
+            if bad:
+                return self._json({
+                    'ok': False,
+                    'error': ('人标里有 %d 个号不属于当前这一版轨迹（现有 %d 个号）：%s%s。'
+                              '页面拿的是旧编号，刷新页面（Ctrl+F5）再标。'
+                              % (len(bad), len(known), '、'.join(bad[:5]),
+                                 ' 等' if len(bad) > 5 else '')),
+                    'n_known': len(known), 'n_bad': len(bad)})
+        stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+        j = {'schema': 1, 'variant': b.get('variant'), 'saved': stamp, 'data': data}
+        try:
+            os.makedirs(IDLABEL_DIR, exist_ok=True)
+            # 临时名必须唯一（两个标签页 / 隔离服务指向同一个目录会互相踩）
+            tmp = '%s.%d.%s.tmp' % (f, os.getpid(),
+                                    time.strftime('%H%M%S') + str(id(j) % 100000))
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                json.dump(j, fh, ensure_ascii=False)
+            os.replace(tmp, f)
+            back = json.load(open(f, encoding='utf-8'))   # 回读断言：只看 ok 不算数
+            if len((back.get('data') or {}).get('assign') or {}) != len(data['assign']):
+                return self._json({'ok': False, 'error': '回读不一致'})
+        except Exception as e:
+            return self._json({'ok': False, 'error': '写入失败：%s' % e})
+        # 项目文件里的 idlabel 是给「换机器 / 只有项目文件」时用的快照，趁热更新一次；
+        # 写不进去不算失败（正本在项目 cache/ 里），只记日志。
+        try:
+            okp, _dp, errp = project_write(force=True)
+            if not okp and errp:
+                glog('[人标] 项目文件没更新：%s' % errp)
+        except Exception:
+            pass
+        return self._json({'ok': True, 'file': f, 'saved': stamp,
+                           'n_tracks': len(data['assign'])})
+
+    def api_identity_labels_get(self, q):
+        """读回身份标注；文件不存在就返回 error='not found'（页面据此判断磁盘存盘是否可用）。"""
+        variant = (q.get('variant') or [''])[0] if q else ''
+        f = identity_labels_file(variant)
+        if not f:
+            return self._json({'ok': False, 'error': '变体名不合法'})
+        if not os.path.isfile(f):
+            return self._json({'ok': False, 'error': 'not found'})
+        try:
+            j = json.load(open(f, encoding='utf-8'))
+        except Exception as e:
+            return self._json({'ok': False, 'error': '读取失败：%s' % e})
+        return self._json({'ok': True, 'saved': j.get('saved'), 'data': j.get('data')})
+
+    def api_idlabel_status(self, q):
+        """缩略图索引 vs 当前轨迹落盘：是不是同一版。
+
+        2026-12-09 的事故：另一个会话重跑了 640+256，pose_tracks_<变体>.json 被覆盖
+        （45 号 / 18642 框 → 40 号 / 18606 框），而 sig/idlabel_<变体>/ 里的索引和
+        18642 张图还是旧的。轨道画的是旧 #6，画面叠加是新编号 —— 点过去「里面没有 #6」。
+        这里只比文件元数据（大小 + mtime），O(1)，不解析 10 MB 的 json。
+        """
+        variant = (q.get('variant') or [''])[0] if q else ''
+        src = pose_tracks_file(variant)
+        if not src:
+            return self._json({'ok': False, 'error': '变体名不合法'})
+        idx = use_proj(os.path.join(SIGNAL_DIR, 'idlabel_%s' % variant, 'index.json'))
+        if not os.path.isfile(src):
+            return self._json({'ok': False, 'error': '轨迹落盘文件不存在'})
+        if not os.path.isfile(idx):
+            return self._json({'ok': False, 'error': '还没有缩略图索引'})
+        try:
+            with open(idx, encoding='utf-8') as f:
+                ix = json.load(f)
+        except Exception as e:
+            return self._json({'ok': False, 'error': '索引读不了：%s' % e})
+        st = os.stat(src)
+        now = dict(bytes=int(st.st_size), mtime=int(st.st_mtime),
+                   n_det=ix.get('src_n_det'), n_ids=ix.get('src_n_ids'))
+        # 大小一样就认为同一版；mtime 只作参考（拷贝/触碰过会变，不该误报）
+        same = (int(ix.get('src_bytes') or -1) == now['bytes'])
+        if same:
+            return self._json({'ok': True, 'same': True, 'now': now,
+                               'generated': ix.get('generated')})
+        # 字节数不同不代表内容不同：页面重算后用 python json 落盘的写法（逗号后带空格）
+        # 和离线脚本（JS 紧凑写法）字节数能差 40 万，但号一模一样。
+        # 2026-12-09 就因为这个误报「编号全变了，别标」，逼人白跑一次缩略图重建。
+        # 这里再比一次「号 → 帧集合」的指纹，内容相同就算同一版。
+        try:
+            with open(src, encoding='utf-8') as f:
+                tr = json.load(f)
+            by_id = {}
+            n_det = 0
+            for r in (tr.get('rows') or []):
+                f0 = int(round(float(r.get('t') or 0) * 30))
+                for d in (r.get('dets') or []):
+                    n_det += 1
+                    by_id.setdefault(int(d.get('id')), []).append(f0)
+            now['n_det'] = int(tr.get('n_det') or n_det)
+            now['n_ids'] = int(tr.get('n_ids') or len(by_id))
+            now['fps'] = tr.get('fps')
+            a = _id_sig(by_id)
+            b = _id_sig({int(k): v for k, v in (ix.get('tracks') or {}).items()})
+            if a and a == b:
+                return self._json({'ok': True, 'same': True, 'now': now,
+                                   'generated': ix.get('generated'),
+                                   'note': '字节数不同，但号与帧的对应关系完全一致'})
+        except Exception:
+            pass
+        return self._json({'ok': True, 'same': False, 'now': now,
+                           'was': dict(bytes=ix.get('src_bytes'),
+                                       n_det=ix.get('src_n_det'),
+                                       n_ids=ix.get('src_n_ids'),
+                                       generated=ix.get('generated')),
+                           'hint': '重跑 venv\\Scripts\\python.exe _t_idlabel_prep.py --force'})
 
     def api_spec(self, q=None):
         """时间轴「频谱图」轨道：整段频谱大图 + 尺寸元信息。"""
