@@ -78,3 +78,18 @@ kernel.errors.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# ============ 离线实验的产物 / 一次性备份 / 模型（只入库脚本与文档）============
+_bak_*
+_exp/
+models/
+_t_chrome_*/
+app_state.test*.json
+_t_*.json
+_t_*.jsonl
+_t_*.txt
+_tmp_*.json
+_tmp_*.txt
+labels/*.bak*
+sig/*.bak_*
+人形检测任务书.备份-*.md
