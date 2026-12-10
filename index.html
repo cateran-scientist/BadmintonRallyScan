@@ -1279,6 +1279,10 @@ function slowLayout(){
     slowCv.width = cw; slowCv.height = ch;
     slowMakeBuffers();
     for (const c of [slow.old, slow.neu, slow.spare]){ c.width = cw; c.height = ch; }
+    /* ★ 画布一改尺寸就被清空：暂停时没人再往里画，整块变黑（debug 层的人形框还留着，
+       看着像「画面没了、框还在」）。这里立刻用当前帧把缓冲和显示画布补回来；
+       播放中也没问题 —— slowTick 会接着在新尺寸上混合，缓冲反正要重填。 */
+    slowReset();
   }
 }
 function slowReset(){
