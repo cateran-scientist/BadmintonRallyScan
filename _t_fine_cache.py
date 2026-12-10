@@ -31,6 +31,7 @@ import _t_paths as P
 
 ROOT = Path('P:/tracknet')
 VAR = 'ylp640_256'
+VIDEO = P.VIDEO
 VW, VH = 1920.0, 1080.0
 MIN_CONF = 0.30
 MIN_PX = 8
@@ -170,7 +171,7 @@ def main():
     ROWS = PT['rows']
     LIM = int(sys.argv[sys.argv.index('--frames') + 1]) if '--frames' in sys.argv else len(ROWS)
 
-    cap = cv2.VideoCapture(str(ROOT / 'annot.mp4'))
+    cap = cv2.VideoCapture(str(VIDEO))
     F = np.full((len(M0), NF, 3), np.nan, np.float32)
     FN = np.zeros((len(M0), NF), np.int32)
     QC = np.zeros((len(M0), 3), np.float32)      # 框高、框宽、有效细带数

@@ -35,6 +35,7 @@ __pycache__/
 sig/signal_*.json
 sig/**/*.wav
 # 隔离测试用的状态副本
+app_state.json
 app_state.test.json
 app_state.json.tmp
 # 慢放音频缓存、状态备份、离线实验中间产物
@@ -78,6 +79,7 @@ kernel.errors.txt
 .idea/
 .DS_Store
 Thumbs.db
+.server.lock
 
 # ============ 离线实验的产物 / 一次性备份 / 模型（只入库脚本与文档）============
 _bak_*

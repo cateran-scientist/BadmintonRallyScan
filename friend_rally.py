@@ -20,9 +20,8 @@ import time
 import numpy as np
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-CACHE_DIR = os.path.join(ROOT, 'sig')
 
-from friend_hits import FFMPEG, FRIEND_SRC
+from friend_hits import FFMPEG, FRIEND_SRC, project_dir_of, video_fp8
 
 ROI = (0.0, 0.43, 1.0, 1.0)     # 朋友算法默认的球场区域（画面下方 57%）
 SENSITIVITY = 1.17              # 朋友 audio_hits 的默认灵敏度
@@ -70,7 +69,8 @@ def _hash(video):
 
 
 def cache_path(video, mode):
-    return os.path.join(CACHE_DIR, 'friend_rally_%s_%s.json' % (_hash(video), mode))
+    return os.path.join(project_dir_of(video), 'sig',
+                        'friend_rally_v%s_%s.json' % (video_fp8(video), mode))
 
 
 def _file_sig(video):
@@ -103,7 +103,7 @@ def _rallies_to_dicts(rallies):
 
 
 def _save(video, mode, rallies, elapsed, src):
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(os.path.join(project_dir_of(video), 'sig'), exist_ok=True)
     data = {
         'video': os.path.abspath(video),
         'mode': mode,

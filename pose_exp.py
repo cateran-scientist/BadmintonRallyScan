@@ -6,7 +6,9 @@
 import cv2
 import json
 import math
+import os
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -17,9 +19,10 @@ import openvino as ov
 import rally_stream as rs
 import app_server as A
 import pose_stage as PS
+import _t_paths as TP
 
 ROOT = Path(__file__).resolve().parent
-VIDEO = str(ROOT / 'annot.mp4')
+VIDEO = str(TP.VIDEO)
 T0, T1 = 0.0, 170.0
 FPS = 30
 
@@ -56,7 +59,8 @@ FAR_H = 0.30 * H          # 单应失败时的兜底：框高小于 108px 视为
 
 def load_court():
     try:
-        u = 'http://127.0.0.1:8766/api/state?path=annot.mp4'
+        u = ('http://127.0.0.1:8766/api/state?path=' +
+             urllib.parse.quote(os.path.abspath(VIDEO)))
         return json.load(urllib.request.urlopen(u, timeout=5)).get('court')
     except Exception:
         return None
@@ -187,7 +191,7 @@ def main():
                           'hip_std': float(np.std(far_hip[v]))} for v in VARIANTS},
         'decode_ms_per_frame': decode_ms,
     }
-    with open(ROOT / 'pose_exp_results.json', 'w', encoding='utf-8') as f:
+    with open(TP.out('pose_exp_results.json'), 'w', encoding='utf-8') as f:
         json.dump(json_out, f, ensure_ascii=False)
     print('json saved')
 
@@ -223,7 +227,7 @@ th{{background:#1b1f27;color:#9fb3c8}} td:first-child,th:first-child{{text-align
 <tbody>{''.join(rows)}</tbody></table>
 <p class="note">肩/髋宽取每帧最右侧的远区人，单位是 640×360 画面像素；标准差越小越稳。实时倍率 = 10s / 对应耗时。YOLO 320/256/640 走 OpenVINO GPU；MPP256 代码保留但本轮不计算。</p>
 </body></html>"""
-    (ROOT / 'pose_exp_report.html').write_text(html, encoding='utf-8')
+    TP.out('pose_exp_report.html').write_text(html, encoding='utf-8')
     print('report saved')
 
     # ★ 第二步漏检必须报错，不许静默：

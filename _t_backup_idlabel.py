@@ -2,17 +2,42 @@
 """把 12-09 的人物标记相关数据复制一份到桌面「人物标记」目录，原文件一律不动。
 
 复制后逐个读回核对，写出备份清单。"""
+import argparse
 import hashlib
 import json
 import os
 import shutil
 import time
 
-ROOT = r'P:\tracknet'
-SIG = os.path.join(ROOT, 'sig')
-LAB = os.path.join(ROOT, 'labels')
-DESK = r'P:\guoxi\SynologyDrive\Desktop'
-DST = os.path.join(DESK, '人物标记')
+import _t_paths as TP
+
+_ap = argparse.ArgumentParser()
+_ap.add_argument('--root', default=str(TP.ROOT))
+_ap.add_argument('--project', default=str(TP.PROJECT_JSON))
+_ap.add_argument('--desk', default=r'P:\guoxi\SynologyDrive\Desktop')
+_ap.add_argument('--dst', default=None, help='默认 桌面/人物标记')
+_A = _ap.parse_known_args()[0]
+ROOT = _A.root
+SIG = str(TP.PROJ_DIR / 'sig')
+LAB = str(TP.PROJ_DIR / 'bak' / 'identity_labels_legacy')
+DESK = _A.desk
+DST = _A.dst or os.path.join(DESK, '人物标记')
+SEARCH = [str(TP.PROJ_DIR / 'cache'), str(TP.PROJ_DIR / 'sig'),
+          str(TP.PROJ_DIR / 'bak' / 'sig_backups'),
+          str(TP.PROJ_DIR / 'bak' / 'identity_labels_legacy'),
+          str(TP.PROJ_DIR / 'exp')]
+
+
+def resolve(src):
+    """源文件按名字在项目文件夹的各个分类目录里找（程序目录已清空，不再回退）。"""
+    if os.path.isfile(src):
+        return src
+    b = os.path.basename(src)
+    for d in SEARCH:
+        p = os.path.join(d, b)
+        if os.path.isfile(p):
+            return p
+    return src
 
 JOBS = [
     # (子目录, 源路径, 说明)
@@ -110,6 +135,7 @@ def main():
     rows = []
     ok = True
     for sub, src, note in JOBS:
+        src = resolve(src)
         if not os.path.isfile(src):
             print('缺源文件：%s' % src)
             ok = False
@@ -129,7 +155,7 @@ def main():
         })
         print('%-6s %-58s %10d  %s' % ('OK' if same else '不符', os.path.basename(src), s_src, note))
 
-    vid = os.path.join(ROOT, 'annot.mp4')
+    vid = str(TP.VIDEO)
     vid_info = ''
     if os.path.isfile(vid):
         vid_info = '大小 %d 字节，修改时间 %s，前 1 MB 校验 %s' % (

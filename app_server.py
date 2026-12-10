@@ -94,8 +94,7 @@ def _get_models():
 
 def _frame_at(path, t):
     """抽取指定时刻的一帧，返回 BGR 图像。"""
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(suffix='.jpg', dir=CACHE_DIR)
+    fd, tmp = tempfile.mkstemp(suffix='.jpg', dir=tempfile.gettempdir())
     os.close(fd)
     try:
         subprocess.run([FFMPEG, '-y', '-v', 'error', '-ss', '%.3f' % max(0.0, float(t)),
@@ -471,6 +470,9 @@ def normalize_tracks(st, path):
                 off = float(tr.get('offset') or 0.0)
             except (TypeError, ValueError):
                 off = 0.0
+            fpv = str(tr.get('fp') or '')
+            if not fpv:
+                fpv = str((video_fp(p) or {}).get('hash') or '')
             out.append(dict(
                 path=p,
                 name=str(tr.get('name') or os.path.basename(p)),
@@ -482,14 +484,15 @@ def normalize_tracks(st, path):
                 w=int(tr.get('w') or 0), h=int(tr.get('h') or 0),
                 # 视频指纹（《项目管理任务书》§3）：由 project_snapshot 按实际文件现算。
                 # 规范化时**必须原样留住** —— 这里丢了，项目文件里的 fp 每次保存都会被抹掉。
-                fp=str(tr.get('fp') or ''),
+                fp=fpv,
                 courts=courts))
     if not out:
         courts = []
         if st.get('court'):
             courts = [{'t': 0.0, 'court': normalize_court(st['court'])}]
         out = [dict(path=main, name=os.path.basename(main), offset=0.0, on=True,
-                    muted=False, aud=True, dur=0.0, w=0, h=0, courts=courts)]
+                    muted=False, aud=True, dur=0.0, w=0, h=0,
+                    fp=str((video_fp(main) or {}).get('hash') or ''), courts=courts)]
     out[0]['path'] = main
     out[0]['name'] = out[0]['name'] or os.path.basename(main)
     # 主轨的多条标定一律保留（2026-12-08 晚用户改口：删第一轨时第二轨带过来的标定
@@ -1014,7 +1017,11 @@ _last_backup_at = 0.0
 
 
 def backup_state_file(force=False):
-    """在覆盖状态文件前留一份快照，防止一次误写把人工数据永久覆盖。"""
+    """在覆盖状态文件前留一份快照，防止一次误写把人工数据永久覆盖。
+
+    二期（A2）：快照改写到**当前项目的** `bak/state_backups/`，并且只留本项目轨道
+    那几条会话信息 —— 程序目录里不再新增任何项目数据。没有打开项目就不备份。
+    """
     global _last_backup_at
     with BACKUP_LOCK:
         now = time.time()
@@ -1022,21 +1029,44 @@ def backup_state_file(force=False):
             return
         if not os.path.exists(STATE_FILE):
             return
+        root = project_dir()
+        if not root:
+            return
         try:
-            os.makedirs(STATE_BACKUP_DIR, exist_ok=True)
+            keys = {os.path.normcase(os.path.abspath(q))
+                    for q in project_track_paths() if q}
+            if not keys:
+                return
+            with open(STATE_FILE, encoding='utf-8') as f:
+                j = json.load(f)
+            body = {}
+            for k, v in (j or {}).items():
+                if k.startswith('__') or not isinstance(v, dict):
+                    continue
+                try:
+                    kn = os.path.normcase(os.path.abspath(k))
+                except (OSError, ValueError):
+                    continue
+                if kn in keys:
+                    body[k] = v
+            if not body:
+                return
+            d = os.path.join(root, 'bak', 'state_backups')
+            os.makedirs(d, exist_ok=True)
             stamp = time.strftime('%Y%m%d-%H%M%S', time.localtime(now))
-            dest = os.path.join(STATE_BACKUP_DIR, 'app_state-%s.json' % stamp)
+            dest = os.path.join(d, 'app_state-%s.json' % stamp)
             if not os.path.exists(dest):
-                shutil.copy2(STATE_FILE, dest)
+                with open(dest, 'w', encoding='utf-8') as f:
+                    json.dump(body, f, ensure_ascii=False, default=float)
             _last_backup_at = now
-            old = sorted(glob.glob(os.path.join(STATE_BACKUP_DIR, 'app_state-*.json')))
+            old = sorted(glob.glob(os.path.join(d, 'app_state-*.json')))
             for path in old[:-BACKUP_KEEP]:
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-        except Exception:
-            pass
+        except Exception as e:
+            glog('[状态备份] %s' % e)
 
 
 def manual_drop_blocked(cur, new, force=False):
@@ -1400,6 +1430,81 @@ def project_dir(path=None):
     return os.path.splitext(os.path.abspath(path))[0]
 
 
+class ProjectDataError(RuntimeError):
+    """项目数据定位失败：没有项目、算不出指纹、或类别/变体名不合法。"""
+
+
+def proj_data_file(kind, fp, variant='', ext='', name=''):
+    """二期统一定位器（§8.1）：项目文件 + 视频指纹 + 类别 + 变体 → 项目文件夹里的绝对路径。
+
+    ★ 只解析项目文件夹，**绝不退回程序目录**。没有项目 / 没有指纹 / 名字非法时抛
+    ProjectDataError —— 调用方要么提示用户、要么跳过，不允许静默写到老位置。
+    """
+    root = project_dir()
+    if not root:
+        raise ProjectDataError('还没有打开项目：项目数据必须在项目文件夹里')
+    if not fp:
+        raise ProjectDataError('算不出视频指纹（%s），无法定位项目数据' % kind)
+    k8 = fp_short(fp)
+    v = str(variant or '')
+    if v and not re.fullmatch(r'[A-Za-z0-9_]{1,40}', v):
+        raise ProjectDataError('变体名不合法：%r' % variant)
+    n = str(name or '')
+    if n and ('/' in n or '\\' in n or n.startswith('.')):
+        raise ProjectDataError('文件名不合法：%r' % name)
+    if kind == 'signal':
+        rel = 'sig/signal_v%s.json' % k8
+    elif kind == 'vhit':
+        rel = 'sig/vhit_v%s.json' % k8
+    elif kind == 'ground':
+        rel = 'sig/ground_v%s.json' % k8
+    elif kind == 'spec':
+        rel = 'sig/spec_v%s.%s' % (k8, ext)
+    elif kind == 'pose_scan':
+        rel = 'sig/posescan_v%s.json' % k8
+    elif kind == 'pose_tracks':
+        rel = 'pose/pose_tracks_v%s_%s.json' % (k8, v)
+    elif kind == 'idlabel_thumbs':
+        rel = 'thumbs/thumbs_v%s_%s' % (k8, v)
+    elif kind == 'identity_labels':
+        rel = 'cache/identity_labels_v%s_%s.json' % (k8, v)
+    elif kind == 'slow':
+        rel = 'cache/slow_v%s_%s' % (k8, n)
+    elif kind == 'proxy':
+        rel = 'cache/proxy_v%s.mp4' % k8
+    elif kind == 'thumb':
+        rel = 'cache/thumb_v%s_%s.jpg' % (k8, n)
+    elif kind == 'friend_hits':
+        rel = 'sig/friend_hits_v%s.json' % k8
+    elif kind == 'friend_rally':
+        rel = 'sig/friend_rally_v%s_%s' % (k8, n)
+    elif kind == 'chroma':
+        rel = 'cache/%s' % n
+    elif kind == 'model':
+        rel = 'model/%s' % n
+    else:
+        raise ProjectDataError('未知数据类别：%s' % kind)
+    return os.path.join(root, rel.replace('/', os.sep))
+
+
+def _main_path():
+    with PROJ_LOCK:
+        return PROJECT['main'] or ''
+
+
+def _locate(kind, path=None, variant='', ext='', name=''):
+    """定位器的安全包装：读/写路径都走这里；定位失败只记日志并返回 ''。
+
+    写盘前仍由接口层保证「必须有项目」，所以返回 '' 不会被静默写回老位置。
+    """
+    try:
+        fp = video_fp(path or _main_path())
+        return proj_data_file(kind, fp, variant=variant, ext=ext, name=name)
+    except ProjectDataError as e:
+        glog('[项目数据] %s' % e)
+        return ''
+
+
 def proj_map_build(path=None, assets=None):
     """按项目文件里的 `assets` 建「老位置 → 项目文件夹」映射。
 
@@ -1436,24 +1541,24 @@ def proj_map_build(path=None, assets=None):
 
 
 def use_proj(p):
-    """二期唯一的入口：同一个数据，项目文件夹里有就用它，没有就退回老位置。
+    """老位置 URL → 项目文件夹里的那份；**没有映射就返回 ''**，绝不退回老位置。
 
-    ★ 只认打开项目时建的那张表；文件/目录被删掉立刻退回老位置，所以
-      「把项目文件夹改名藏起来」不会打不开，只是退回旧位置（§9 第二条另有提示）。
+    只用于静态读取（`/sig/...`、`/labels/...`）。写盘路径一律走 proj_data_file()。
     """
     if not p:
-        return p
+        return ''
     m = PROJ_MAP
     if not m:
-        return p
+        return ''
     key = os.path.normcase(os.path.abspath(p))
     hit = m.get(key)
     if hit and os.path.exists(hit):
         return hit
     for k, v in m.items():          # 目录映射（缩略图）：替换前缀
         if key.startswith(k + os.sep) and os.path.isdir(v):
-            return os.path.join(v, key[len(k) + 1:])
-    return p
+            q = os.path.join(v, key[len(k) + 1:])
+            return q if os.path.exists(q) else ''
+    return ''
 
 
 def asset_real(src_abs, plan_rel=None):
@@ -1469,7 +1574,8 @@ def asset_real(src_abs, plan_rel=None):
             d = os.path.join(root, str(plan_rel).replace('/', os.sep))
             if os.path.exists(d):
                 return d
-    return use_proj(src_abs)
+    # 二期：老位置回退已删除（§8.2）。项目文件夹里没有就是没有，由调用方报缺失。
+    return ''
 
 
 def proj_subdir(sub):
@@ -1488,14 +1594,7 @@ def pose_variants(fp8=None):
     给了 fp8 就只要这一版视频的 —— 同一个项目里换过视频时，旧指纹的轨迹不算。
     """
     out = []
-    try:
-        fns = os.listdir(SIGNAL_DIR)
-    except OSError:
-        fns = []
-    for fn in sorted(fns):
-        m = re.fullmatch(r'pose_tracks_([A-Za-z0-9_]{1,40})\.json', fn)
-        if m and m.group(1) not in out:
-            out.append(m.group(1))
+    # 二期：不再扫老位置 sig/（§8.5）—— 那里残留的轨迹会被当成当前项目的。
     # ★ 按 project_dir() 直接算，不用 proj_subdir()：后者靠映射表，表为空（项目文件里
     #   还没有 assets、或数据刚搬进去还没重建表）时看不到项目文件夹里的 pose/。
     d = os.path.join(project_dir(), 'pose') if project_dir() else ''
@@ -1512,55 +1611,49 @@ def pose_variants(fp8=None):
 
 
 def _signal_assets(path, owner, track=0, fp=None):
-    """按视频路径哈希取名的信号缓存（signal / vhit / ground / spec / 慢放音频）。
+    """按视频指纹取名的信号缓存（signal / vhit / ground / spec / 慢放音频）。
 
     track = 第几轨（0 是主视频）。同一份视频被两条轨道引用时指纹相同 ⇒ 计划位置同名、
     数据共用一份（§4.2），所以命名里不带轨号。
     fp 给了就用它（打开项目时「对不上」的那条要按记录值走，不能重算）。
+    二期起只扫项目文件夹（proj_data_file），不再看程序目录。
     """
     fp = fp or video_fp(path)
     if not fp:
         return []
-    k8, k16 = fp_short(fp), hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
+    k8 = fp_short(fp)
+    k16 = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
     out = []
-    for kind, pat, plan in (
-            ('signal', 'signal_%s.json', 'sig/signal_v%s.json'),
-            ('vhit', 'vhit_%s.json', 'sig/vhit_v%s.json'),
-            ('ground', 'ground_%s.json', 'sig/ground_v%s.json'),
-            ('spec', 'spec_%s.png', 'sig/spec_v%s.png'),
-            ('spec', 'spec_%s.json', 'sig/spec_v%s.json'),
-            ('spec', 'spec_%s.npz', 'sig/spec_v%s.npz')):
-        f = os.path.join(SIGNAL_DIR, pat % k16)
-        plan = plan % k8
-        real = asset_real(f, plan)      # 二期：数据已在项目文件夹里就登记那一份
+    for kind, ext in (('signal', 'json'), ('vhit', 'json'), ('ground', 'json')):
+        try:
+            real = proj_data_file(kind, fp)
+        except ProjectDataError as e:
+            glog('[项目数据] %s' % e)
+            real = ''
         if os.path.isfile(real):
-            out.append(_asset(kind, plan, f, '', owner, fp, {'track': track},
-                              stat_from=real))
-    try:
-        cfs = os.listdir(CACHE_DIR)
-    except OSError:
-        cfs = []
-    seen = set()
-    for fn in sorted(cfs):
-        if fn.startswith('slow_%s_' % k16) and fn.endswith('.m4a'):
-            f0 = os.path.join(CACHE_DIR, fn)
-            splan = 'cache/slow_v%s_%s' % (k8, fn[len('slow_%s_' % k16):])
-            seen.add(splan)
-            out.append(_asset('slow', splan, f0, '', owner, fp, {'track': track},
-                              stat_from=asset_real(f0, splan)))
-    # ★ 三期收拢后慢放已在项目文件夹的 cache/ 里（名字换成 slow_v<指纹前8位>_…），
-    #   老目录里那份按路径哈希取名的已经不在了 —— 不在这儿补一遍，登记就会整项丢掉。
+            out.append(_asset(kind, 'sig/%s_v%s.%s' % (kind, k8, ext),
+                              os.path.join(SIGNAL_DIR, '%s_%s.%s' % (kind, k16, ext)),
+                              '', owner, fp, {'track': track}, stat_from=real))
+    for ext in ('png', 'json', 'npz'):
+        try:
+            real = proj_data_file('spec', fp, ext=ext)
+        except ProjectDataError as e:
+            glog('[项目数据] %s' % e)
+            real = ''
+        if os.path.isfile(real):
+            out.append(_asset('spec', 'sig/spec_v%s.%s' % (k8, ext),
+                              os.path.join(SIGNAL_DIR, 'spec_%s.%s' % (k16, ext)),
+                              '', owner, fp, {'track': track}, stat_from=real))
     pd0 = project_dir()
     dcache = os.path.join(pd0, 'cache') if pd0 else ''
     if dcache and os.path.isdir(dcache):
         for fn in sorted(os.listdir(dcache)):
             if not (fn.startswith('slow_v%s_' % k8) and fn.endswith('.m4a')):
                 continue
-            splan = 'cache/%s' % fn
-            if splan in seen:
-                continue
-            f0 = os.path.join(CACHE_DIR, 'slow_%s_%s' % (k16, fn[len('slow_v%s_' % k8):]))
-            out.append(_asset('slow', splan, f0, '', owner, fp, {'track': track},
+            rest = fn[len('slow_v%s_' % k8):]
+            out.append(_asset('slow', 'cache/%s' % fn,
+                              os.path.join(CACHE_DIR, 'slow_%s_%s' % (k16, rest)),
+                              '', owner, fp, {'track': track},
                               stat_from=os.path.join(dcache, fn)))
     return out
 
@@ -1586,35 +1679,27 @@ def asset_registry(main, owner='', others=(), fp=None):
         return []
     k8 = fp_short(fp)
     owner = owner or ASSET_OWNER_DEFAULT
-    try:
-        sigs = set(os.listdir(SIGNAL_DIR))
-    except OSError:
-        sigs = set()
-    # ★ 三期起色度统计会搬进项目文件夹的 cache/：两边都要扫，否则搬完就「登记不上」，
-    #   项目文件里的 assets 会把它们整段丢掉（按 project_dir() 直接算，不依赖映射表）。
+    # 二期：assets 只登记项目文件夹里真实存在的那一份，不再扫程序目录（§8.2）。
     pdir = project_dir()
-    for sub in ('sig', 'cache'):
-        if not pdir:
-            break
-        d2 = os.path.join(pdir, sub)
-        if os.path.isdir(d2):
-            try:
-                sigs |= set(os.listdir(d2))
-            except OSError:
-                pass
+    if not pdir:
+        return []
+    dcache = os.path.join(pdir, 'cache')
+    try:
+        cfs = sorted(os.listdir(dcache)) if os.path.isdir(dcache) else []
+    except OSError:
+        cfs = []
     out = []
-    variants = pose_variants(k8)
-    for v in variants:
+    for v in pose_variants(k8):
         pplan = 'pose/pose_tracks_v%s_%s.json' % (k8, v)
-        f = os.path.join(SIGNAL_DIR, 'pose_tracks_%s.json' % v)
-        real = asset_real(f, pplan)
+        real = os.path.join(pdir, pplan.replace('/', os.sep))
         if not os.path.isfile(real):
             continue
-        out.append(_asset('pose', pplan, f, v, owner, fp, stat_from=real))
+        out.append(_asset('pose', pplan,
+                          os.path.join(SIGNAL_DIR, 'pose_tracks_%s.json' % v),
+                          v, owner, fp, stat_from=real))
         # 缩略图：目录名后缀必须就是变体名 —— idlabel_ylp640_256_prev45 那种留档目录不登记（§11）
-        d = os.path.join(SIGNAL_DIR, 'idlabel_%s' % v)
         tplan = 'thumbs/thumbs_v%s_%s' % (k8, v)
-        dreal = asset_real(d, tplan)
+        dreal = os.path.join(pdir, tplan.replace('/', os.sep))
         mf, tf = os.path.join(dreal, 'meta.json'), os.path.join(dreal, 'index.json')
         if os.path.isfile(mf) and os.path.isfile(tf):
             try:
@@ -1625,7 +1710,8 @@ def asset_registry(main, owner='', others=(), fp=None):
             if str(meta.get('variant') or '') == v:
                 sid = _stat_id(tf)
                 out.append(_asset('thumbs', tplan,
-                                  os.path.join(d, 'index.json'), v, owner, fp,
+                                  os.path.join(SIGNAL_DIR, 'idlabel_%s' % v, 'index.json'),
+                                  v, owner, fp,
                                   {'n_files': int(meta.get('n_files') or 0),
                                    'index_bytes': sid[0] if sid else 0,
                                    'thumb_src_bytes': int(meta.get('src_bytes') or 0),
@@ -1634,23 +1720,24 @@ def asset_registry(main, owner='', others=(), fp=None):
                                    'thumb_src_n_det': int(meta.get('src_n_det') or 0)},
                                   stat_from=tf))
         lplan = 'cache/identity_labels_v%s_%s.json' % (k8, v)
-        lf0 = os.path.join(IDLABEL_DIR, 'identity_labels_%s.json' % v)
-        lf = asset_real(lf0, lplan)
+        lf = os.path.join(pdir, lplan.replace('/', os.sep))
         if os.path.isfile(lf):
-            out.append(_asset('idlabel', lplan, lf0, v, owner, fp, stat_from=lf))
+            out.append(_asset('idlabel', lplan,
+                              os.path.join(IDLABEL_DIR, 'identity_labels_%s.json' % v),
+                              v, owner, fp, stat_from=lf))
         # 色度 / 分割 / 聚合统计：能查到归属的归本项目，进 cache/（可重算）
-        for fn in sorted(sigs):
+        for fn in cfs:
             if fn.startswith('chroma_') and fn.endswith(('_%s.npz' % v, '_%s.json' % v)) \
                     and fn != 'chroma_idlab_model.json':
-                splan = 'cache/%s' % fn
-                f2 = os.path.join(SIGNAL_DIR, fn)
-                out.append(_asset('stat', splan, f2, v, owner, fp,
-                                  stat_from=asset_real(f2, splan)))
+                out.append(_asset('stat', 'cache/%s' % fn,
+                                  os.path.join(SIGNAL_DIR, fn), v, owner, fp,
+                                  stat_from=os.path.join(dcache, fn)))
     mplan = 'model/chroma_idlab_model.json'
-    mf = os.path.join(SIGNAL_DIR, 'chroma_idlab_model.json')
-    mreal = asset_real(mf, mplan)
+    mreal = os.path.join(pdir, mplan.replace('/', os.sep))
     if os.path.isfile(mreal):
-        out.append(_asset('model', mplan, mf, '', owner, fp, stat_from=mreal))
+        out.append(_asset('model', mplan,
+                          os.path.join(SIGNAL_DIR, 'chroma_idlab_model.json'),
+                          '', owner, fp, stat_from=mreal))
     out.extend(_signal_assets(main, owner, 0, fp))
     # 副轨（多机位）的数据也归这个项目：各自按自己的指纹登记
     for i, p in enumerate(others or ()):
@@ -1704,7 +1791,7 @@ def assets_check(tracks, assets):
             continue
         kind = str(e.get('kind') or '')
         name = ASSET_NAMES.get(kind, kind or '数据')
-        # 二期：核对「现在真正会拿去用的那一份」—— 项目文件夹里有就用它，没有退回老位置。
+        # 二期：只核对项目文件夹里那一份（老位置回退已删除）。
         # 用 asset_real 而不是 use_proj：刚补写完 assets 那次映射表还是空的，
         # 靠 plan 直接找才不会把老位置的字节数当成「现在」，一上来就误报。
         f = asset_real(_abs_asset(e.get('src')), e.get('path'))
@@ -1716,18 +1803,18 @@ def assets_check(tracks, assets):
                           'path': str(e.get('path') or e.get('src') or ''),
                           'recorded': str(e.get('bytes') or ''), 'current': '',
                           'rec': dict(e),
-                          'msg': '%s缺失：%s（项目文件夹与老位置都没有）'
+                          'msg': '%s缺失：%s（项目文件夹里没有，请先收拢或重新计算）'
                                  % (name, e.get('path') or e.get('src') or '(路径空)')})
             continue
         sid = _stat_id(f)
         rb, rm = int(e.get('bytes') or 0), int(e.get('mtime') or 0)
         if rb and sid[0] != rb:
             items.append({'what': 'asset', 'level': 'bad', 'kind': kind, 'name': name,
-                          'path': str(e.get('src') or ''),
+                          'path': str(e.get('path') or e.get('src') or ''),
                           'recorded': '%d 字节' % rb, 'current': '%d 字节' % sid[0],
                           'rec': dict(e),
                           'msg': '%s被改过：%s（记录 %d 字节，现在 %d 字节）'
-                                 % (name, e.get('src'), rb, sid[0])})
+                                 % (name, e.get('path') or e.get('src'), rb, sid[0])})
         elif rm and sid[1] != rm:
             items.append({'what': 'asset', 'level': 'info', 'kind': kind, 'name': name,
                           'path': str(e.get('src') or ''),
@@ -2186,13 +2273,30 @@ def project_info():
     return info
 
 
-def project_owns(path):
-    """这条视频是不是当前项目的主视频。"""
+def project_track_paths():
+    """当前项目的全部轨道路径（主视频 + 副轨，§8.4）。"""
     with PROJ_LOCK:
         main = PROJECT['main']
-    if not main or not path:
+    if not main:
+        return []
+    try:
+        with STATE_LOCK:
+            st = get_state(main)
+            return [str(t.get('path') or '') for t in normalize_tracks(st, main)
+                    if t.get('path')]
+    except Exception:
+        return [main]
+
+
+def project_owns(path):
+    """这条视频是不是当前项目的任一轨道（§8.4：不再只认主视频）。"""
+    if not path:
         return False
-    return os.path.normcase(os.path.abspath(main)) == os.path.normcase(os.path.abspath(path))
+    pn = os.path.normcase(os.path.abspath(path))
+    for q in project_track_paths():
+        if os.path.normcase(os.path.abspath(q)) == pn:
+            return True
+    return False
 
 
 def project_snapshot(ui=None):
@@ -2601,8 +2705,7 @@ def slow_state(out):
 # 检测是在浏览器里增量拿的，刷新一下就没了；这里按视频存一份，
 # 刷新页面后还能在时间轴上回看「当时到底听到了什么、看到什么」。
 def signal_track_file(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return use_proj(os.path.join(SIGNAL_DIR, 'signal_%s.json' % key))
+    return _locate('signal', path)
 
 
 def load_signal_track(path):
@@ -2641,11 +2744,13 @@ def merge_signal_track(path, hits, motion, ranges, motion_ranges=None):
         nm = [[round(float(t), 2), round(float(v), 4)] for t, v in (motion or [])]
         allh = sorted(oh + nh, key=lambda x: x[0])
         allm = sorted(om + nm, key=lambda x: x[0])
-        os.makedirs(SIGNAL_DIR, exist_ok=True)
+        f = signal_track_file(path)
+        if not f:
+            return
+        os.makedirs(os.path.dirname(f), exist_ok=True)
         data = {'path': os.path.abspath(path),
                 'saved': time.strftime('%Y-%m-%d %H:%M:%S'),
                 'hits': allh, 'motion': allm}
-        f = signal_track_file(path)
         tmp = f + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as fh:
             json.dump(data, fh)
@@ -2659,20 +2764,19 @@ def merge_signal_track(path, hits, motion, ranges, motion_ranges=None):
 # 现在由机标扫描（rally_stream 的画面的光流）实时算出并写到这里，
 # 也可以仍用 scene_hit.py 离线生成；服务只负责读写文件。
 def vhit_file(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return use_proj(os.path.join(SIGNAL_DIR, 'vhit_%s.json' % key))
+    return _locate('vhit', path)
 
 
 # ---------------- 「姿态实验」追踪号 / 轨迹落盘（调试用） ----------------
 # 前端 trackRows() 算出的带追踪号结果只活在浏览器内存里，刷新就没了。
 # 这里把它原样写到 sig/pose_tracks_<变体>.json，离线排查时读的就是页面真正算出的那一份，
 # 不必再用脚本复刻追踪器（复刻一旦和页面不同步，追踪号就对不上）。
-def pose_tracks_file(variant):
+def pose_tracks_file(variant, path=None):
     # 只认「字母数字下划线」的名字，其它一律拒绝（不静默改名放行，避免写出莫名其妙的文件）
     v = str(variant or '')
     if not re.fullmatch(r'[A-Za-z0-9_]{1,40}', v):
         return None
-    return use_proj(os.path.join(SIGNAL_DIR, 'pose_tracks_%s.json' % v))
+    return _locate('pose_tracks', path, variant=v)
 
 
 # ---------------- 机标菜单「人形检测」（2026-12-10 用户拍板：菜单里单独一个按钮） ----------------
@@ -2688,23 +2792,15 @@ def pose_scan_file(path, create=False):
     """这条视频的人形扫描结果该放哪。create=True 时才建目录（读路径不该有副作用）。"""
     if not path:
         return None
-    fp = video_fp(path)
-    if not fp:
+    f = _locate('pose_scan', path)
+    if not f:
         return None
-    k8 = fp_short(fp)
-    k16 = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    if project_owns(path):
-        root = project_dir()
-        if root:
-            d = os.path.join(root, 'sig')
-            if os.path.isdir(d) or create:
-                try:
-                    if create:
-                        os.makedirs(d, exist_ok=True)
-                    return os.path.join(d, 'posescan_v%s.json' % k8)
-                except OSError:
-                    pass
-    return os.path.join(SIGNAL_DIR, 'posescan_%s.json' % k16)
+    if create:
+        try:
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+        except OSError:
+            pass
+    return f
 
 
 def load_pose_scan(path):
@@ -2846,7 +2942,7 @@ def identity_labels_file(variant):
     v = str(variant or '')
     if not re.fullmatch(r'[A-Za-z0-9_]{1,40}', v):
         return None
-    return use_proj(os.path.join(IDLABEL_DIR, 'identity_labels_%s.json' % v))
+    return _locate('identity_labels', None, variant=v)
 
 
 # ★ 人标（身份标注 = 哪几段追踪号其实是同一个人）也进项目文件。
@@ -2879,14 +2975,8 @@ def idlabel_snapshot():
         if f and os.path.isfile(f):
             cand.append((v, f))
             seen.add(v)
-    try:
-        fns = sorted(os.listdir(IDLABEL_DIR))
-    except OSError:
-        fns = []
-    for fn in fns:
-        m = re.fullmatch(r'(?:[0-9a-f]{8}_)?identity_labels_([A-Za-z0-9_]{1,40})\.json', fn)
-        if m and m.group(1) not in seen:
-            cand.append((m.group(1), os.path.join(IDLABEL_DIR, fn)))
+    # 一期止血（§8.5）：不再兜底扫老位置 labels/ —— 那里一旦有别的项目的残留，
+    # 就会被当成当前项目的人标抄进项目文件。只认当前项目文件夹里的那一份。
     for v, f in cand:
         try:
             with open(f, 'r', encoding='utf-8') as fh:
@@ -2896,7 +2986,8 @@ def idlabel_snapshot():
         if not (isinstance(j, dict) and isinstance((j.get('data') or {}).get('assign'), dict)):
             continue
         out['variants'][v] = j
-        mf = use_proj(os.path.join(SIGNAL_DIR, 'idlabel_%s' % v, 'meta.json'))
+        d = _locate('idlabel_thumbs', None, variant=v)
+        mf = os.path.join(d, 'meta.json') if d else ''
         try:
             with open(mf, 'r', encoding='utf-8') as fh:
                 out['meta'][v] = json.load(fh)
@@ -2941,28 +3032,24 @@ def idlabel_restore(j):
 # 内容：活动分曲线 + 每帧最多 4 个人（group）的脚位置与位移箭头。
 # 由机标扫描（rally_stream 俯视平面的 Farneback）实时算出，服务只负责读写。
 def ground_file(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return use_proj(os.path.join(SIGNAL_DIR, 'ground_%s.json' % key))
+    return _locate('ground', path)
 
 
 # ---------------- 时间轴「频谱图」轨道 ----------------
 # 整段音频的频谱图离线生成为 sig/spec_<key>.png（每 20 ms 一列，0–16 kHz），
 # 前端按当前视图从这张大图里裁一段画到轨道上。
 def spec_png(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return use_proj(os.path.join(SIGNAL_DIR, 'spec_%s.png' % key))
+    return _locate('spec', path, ext='png')
 
 
 def spec_meta(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return use_proj(os.path.join(SIGNAL_DIR, 'spec_%s.json' % key))
+    return _locate('spec', path, ext='json')
 
 
 # 频谱的原始列（dB 矩阵）。机标扫描按列实时累积，渲染 PNG 时用它把历史区间
 # 并回来 —— 只存 PNG 的话，补扫另一段就会把上一次扫出来的频谱抹掉。
 def spec_cols_file(path):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
-    return use_proj(os.path.join(SIGNAL_DIR, 'spec_%s.npz' % key))
+    return _locate('spec', path, ext='npz')
 
 
 SPEC_ROWS = 80
@@ -3127,11 +3214,14 @@ def merge_vhit_track(path, score, events, ranges):
          'stats': {'n_events': len(ev), 'frames': len(sc), 'live': True},
          'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
     try:
-        os.makedirs(SIGNAL_DIR, exist_ok=True)
-        tmp = vhit_file(path) + '.tmp'
+        tgt = vhit_file(path)
+        if not tgt:
+            return
+        os.makedirs(os.path.dirname(tgt), exist_ok=True)
+        tmp = tgt + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(j, f, ensure_ascii=False)
-        os.replace(tmp, vhit_file(path))
+        os.replace(tmp, tgt)
     except Exception:
         pass
 
@@ -3207,11 +3297,14 @@ def merge_ground_track(path, score, groups, sdiff, ranges):
          'stats': {'frames': len(sc), 'group_frames': len(gp), 'live': True},
          'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
     try:
-        os.makedirs(SIGNAL_DIR, exist_ok=True)
-        tmp = ground_file(path) + '.tmp'
+        tgt = ground_file(path)
+        if not tgt:
+            return
+        os.makedirs(os.path.dirname(tgt), exist_ok=True)
+        tmp = tgt + '.tmp'
         with open(tmp, 'w', encoding='utf-8') as f:
             json.dump(j, f, ensure_ascii=False)
-        os.replace(tmp, ground_file(path))
+        os.replace(tmp, tgt)
     except Exception:
         pass
 
@@ -3254,10 +3347,9 @@ def slow_variant_key(variant):
 
 
 def slow_audio_file(path, rate=0.25, variant='crisp'):
-    key = hashlib.sha1(key_of(path).encode()).hexdigest()[:16]
     v = slow_variant_key(variant)
-    return use_proj(os.path.join(CACHE_DIR, 'slow_%s_%s_rb_%s.m4a' % (
-        key, str(rate).replace('.', '_'), v)))
+    return _locate('slow', path, name='%s_rb_%s.m4a' % (
+        str(rate).replace('.', '_'), v))
 
 
 def slow_audio_ready(path, rate=0.25, variant='crisp'):
@@ -3270,6 +3362,8 @@ def start_slow_audio(path, rate=0.25, variant='crisp'):
     if not path or slow_audio_ready(path, rate, v):
         return
     out = slow_audio_file(path, rate, v)
+    if not out:
+        return
     st = slow_state(out)
     with SLOW_LOCK:
         if st['running']:
@@ -3279,7 +3373,7 @@ def start_slow_audio(path, rate=0.25, variant='crisp'):
     def work():
         tmp = out + '.part.m4a'
         try:
-            os.makedirs(CACHE_DIR, exist_ok=True)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
             # rubberband 的保音高时间伸缩质量明显好于 atempo（尤其 4× 慢放）
             filt = 'rubberband=tempo=%g%s' % (float(rate), SLOW_VARIANTS[v])
             cmd = [FFMPEG, '-y', '-v', 'error', '-i', path, '-vn',
@@ -3452,36 +3546,8 @@ def ensure_auto_final(st, path):
             return st.get('auto_final') or []
 
 
-def bootstrap_annot(path):
-    """对 annot.mp4 预置已有的离线人工标记与 v4 检测结果"""
-    k = key_of(path)
-    with STATE_LOCK:
-        # 状态里已经有东西（人标 / 机标 / 保存过）就不再播种：
-        # 否则用户把 annot.mp4 的人标清空后，一刷新又被 sig/manual.csv 复活一遍
-        if k in STATE and (STATE[k]['manual'] or STATE[k].get('auto')
-                           or STATE[k].get('man_events') or STATE[k].get('updated')):
-            return
-    base = os.path.dirname(os.path.abspath(path))
-    manual_csv = os.path.join(ROOT, 'sig', 'manual.csv')
-    seg_json = os.path.join(ROOT, 'sig', 'segments.json')
-    if not (os.path.exists(manual_csv) and os.path.exists(seg_json)):
-        return
-    import csv
-    manual = []
-    try:
-        with open(manual_csv, encoding='utf-8-sig') as f:
-            for r in csv.DictReader(f):
-                manual.append([round(float(r['start_s']), 2), round(float(r['end_s']), 2)])
-    except Exception:
-        return
-    auto = []
-    st = get_state(path)
-    off = tl_off(path)          # sig/manual.csv 是第一视频本地时间 → 升到时间轴
-    with STATE_LOCK:
-        st['manual'] = [[round(a + off, 2), round(b + off, 2)] for a, b in manual]
-        st['auto'] = auto
-        st['detectedUntil'] = 0.0
-    save_state()
+# 击球播种已停用（任务书 §9.3 第 9 条）：sig/manual.csv 与 segments.json 已移进
+# annot 项目的实验区，打开项目不再拿它们预置人标 —— 项目文件才是唯一真相。
 
 
 def hevc_codec_str(vcodec, profile, level, tag):
@@ -3840,10 +3906,15 @@ def _proxy_ok(out, src_dur=0.0):
 
 
 def build_proxy(path):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    out = os.path.join(CACHE_DIR, hashlib.sha1(key_of(path).encode()).hexdigest()[:16] + '.mp4')
-    tmp = out + '.part'                   # 转码先写 .part，成功后再改名
+    out = _locate('proxy', path)
     px = proxy_of(path)
+    if not out:
+        px.update(running=False, progress=0.0, path=None,
+                  error='还没有打开项目：代理视频只能生成在项目文件夹里', token=None,
+                  eta=0, started=time.time(), dur=0.0)
+        return
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = out + '.part'                   # 转码先写 .part，成功后再改名
     px.update(running=True, progress=0.0, path=None, error=None, token=None,
               eta=0, started=time.time(), dur=0.0)
     try:
@@ -3911,7 +3982,10 @@ def build_proxy(path):
 
 # ---------------- 片段导出 / 剪贴板 ----------------
 def clip_path_of(path, a, e2):
-    outdir = os.path.join(os.path.dirname(path), 'rallies')
+    root = project_dir()
+    if not root:
+        raise RuntimeError('还没有打开项目：片段只能导出到项目文件夹')
+    outdir = os.path.join(root, 'rallies')
     os.makedirs(outdir, exist_ok=True)
     name = '%s_%05.1f-%05.1f.mp4' % (
         os.path.splitext(os.path.basename(path))[0], a, e2)
@@ -4127,7 +4201,10 @@ def clip_path_multi(path, a, e2, n, size=''):
     只看「文件名 + 源视频 mtime」，名字不变的话同区间的旧版片子会被当成缓存直接返回，
     改完导出还是老画面，看着像没生效。
     """
-    outdir = os.path.join(os.path.dirname(path), 'rallies')
+    root = project_dir()
+    if not root:
+        raise RuntimeError('还没有打开项目：片段只能导出到项目文件夹')
+    outdir = os.path.join(root, 'rallies')
     os.makedirs(outdir, exist_ok=True)
     name = '%s_%05.1f-%05.1f_m%d%s.mp4' % (
         os.path.splitext(os.path.basename(path))[0], a, e2, n,
@@ -4348,6 +4425,51 @@ class Handler(BaseHTTPRequestHandler):
         p = (b or {}).get('path') or ''
         return p or CURRENT.get('path')
 
+    # ---- 一期：请求必须属于当前项目 + 当前视频（§8.3） ----
+    def _scope_guard(self, path='', proj='', fp=''):
+        """核对请求所属的项目与视频指纹；不匹配返回 (json, code)，匹配返回 None。
+
+        只校验、不改路径：项目按项目文件路径比，视频按当前项目任一轨道比，
+        指纹按前 1 MB 的 sha1 比。请求没带就只做能做的检查（老页面不至于全废）。
+        """
+        with PROJ_LOCK:
+            ppath = PROJECT['path']
+            main = PROJECT['main']
+        if not ppath:
+            return ({'ok': False,
+                     'error': '还没有打开项目：数据只允许写进项目文件夹，已拒绝'}, 409)
+        if proj:
+            try:
+                same = (os.path.normcase(os.path.abspath(str(proj))) ==
+                        os.path.normcase(os.path.abspath(ppath)))
+            except Exception:
+                same = False
+            if not same:
+                return ({'ok': False,
+                         'error': '请求属于另一个项目（%s），当前打开的是（%s），已拒绝'
+                                  % (proj, ppath),
+                         'current': ppath}, 409)
+        p = str(path or '')
+        if p:
+            pn = os.path.normcase(os.path.abspath(p))
+            allowed = {os.path.normcase(os.path.abspath(q))
+                       for q in project_track_paths() if q}
+            if pn not in allowed:
+                return ({'ok': False,
+                         'error': '请求的视频不属于当前项目（%s），已拒绝' % p}, 409)
+            if fp:
+                cur = video_fp(p)
+                if not cur or str(fp) != cur['hash']:
+                    return ({'ok': False,
+                             'error': '请求的视频指纹与当前视频对不上（记录 %s，现在 %s），已拒绝'
+                                      % (str(fp)[:8], str((cur or {}).get('hash') or '')[:8])}, 409)
+        elif fp:
+            cur = video_fp(main) if main else None
+            if not cur or str(fp) != cur['hash']:
+                return ({'ok': False,
+                         'error': '请求的视频指纹与当前项目主视频对不上，已拒绝'}, 409)
+        return None
+
     # ---- 静态文件 / 视频流 ----
     def do_GET(self):
         u = urlparse(self.path)
@@ -4388,12 +4510,24 @@ class Handler(BaseHTTPRequestHandler):
                               {'running': False, 'progress': 0.0, 'path': None,
                                'error': None, 'name': None, 'key': None, 'cached': False})
         if u.path == '/api/manual/export':
+            _g = self._scope_guard(self._q_path(q), (q.get('proj') or [''])[0],
+                                   (q.get('fp') or [''])[0])
+            if _g:
+                return self._json(_g[0], _g[1])
             return self.api_export_manual(q)
         if u.path == '/api/thumb':
             return self.api_thumb(q)
         if u.path == '/api/identity_labels':
+            _g = self._scope_guard('', (q.get('proj') or [''])[0],
+                                   (q.get('fp') or [''])[0])
+            if _g:
+                return self._json(_g[0], _g[1])
             return self.api_identity_labels_get(q)
         if u.path == '/api/idlabel/status':
+            _g = self._scope_guard('', (q.get('proj') or [''])[0],
+                                   (q.get('fp') or [''])[0])
+            if _g:
+                return self._json(_g[0], _g[1])
             return self.api_idlabel_status(q)
         if u.path == '/api/track/pick':
             return self.api_track_pick()
@@ -4439,11 +4573,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.serve_file(os.path.join(ROOT, 'index.html'))
         if u.path.startswith('/api/'):
             return self._json({'error': 'not found'}, 404)
-        path = os.path.join(ROOT, unquote(u.path).lstrip('/').replace('/', os.sep))
-        # 二期：`/sig/...` 里的数据若已被收进项目文件夹（含缩略图目录），从那里读。
-        # 前端不用改 —— 它一直按 `/sig/idlabel_<变体>/<帧>_<号>.jpg` 要图。
-        path = use_proj(path)
-        if not os.path.isfile(path):
+        rel = unquote(u.path).lstrip('/').replace('/', os.sep)
+        path = os.path.join(ROOT, rel)
+        # 二期：项目数据目录不再从程序目录读（§8.2）。
+        # 前端仍按 `/sig/idlabel_<变体>/<帧>_<号>.jpg` 要图，所以先按老位置映射，
+        # 映射不到再按「项目文件夹 + 同样的相对路径」找 —— 只认项目文件夹。
+        if rel.split(os.sep)[0].lower() in (
+                'sig', 'labels', 'cache', 'manual_labels', 'rallies', 'state_backups'):
+            path = use_proj(path)
+            if not path:
+                root = project_dir()
+                cand = os.path.join(root, rel) if root else ''
+                path = cand if cand and os.path.isfile(cand) else ''
+        if not path or not os.path.isfile(path):
             self.send_error(404)
             return
         return self.serve_file(path)
@@ -4452,6 +4594,25 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         b = self._body()
+        if not isinstance(b, dict):
+            b = {}
+        # 一期止血：这些写接口必须先过「项目 + 视频指纹」核对（§8.3）
+        # 项目自身的 new/open/save 等不在此列 —— 它们就是用来定义当前项目的。
+        _scoped_post = {
+            '/api/state', '/api/manual', '/api/auto/clear',
+            '/api/detect/start', '/api/detect/playhead', '/api/detect/retarget',
+            '/api/detect/pause', '/api/detect/stop',
+            '/api/pose_tracks/dump', '/api/pose_scan/start', '/api/pose_scan/clear',
+            '/api/identity_labels/save',
+            '/api/court/detect', '/api/align', '/api/proxy/build',
+            '/api/clip', '/api/clip/start',
+            '/api/track/remove', '/api/track/reorder',
+        }
+        if u.path in _scoped_post:
+            _g = self._scope_guard(b.get('path') or '', b.get('proj') or '',
+                                   b.get('fp') or '')
+            if _g:
+                return self._json(_g[0], _g[1])
         if u.path == '/api/pose_tracks/dump':
             return self.api_pose_tracks_dump(b)
         if u.path == '/api/pose_scan/start':
@@ -4554,12 +4715,8 @@ class Handler(BaseHTTPRequestHandler):
                 'owner': _ow})
         return self._json(self._open_video(path))
 
-    def _open_video(self, path, seed=True):
-        """把视频装进来并返回整份状态（api_open / 项目新建 / 项目打开共用）。
-
-        seed=False：不要用 sig/manual.csv 之类的离线结果给 annot.mp4 播种
-        —— 打开项目时项目文件才是唯一真相，哪怕项目里的人标是空的。
-        """
+    def _open_video(self, path):
+        """把视频装进来并返回整份状态（api_open / 项目新建 / 项目打开共用）。"""
         path = os.path.abspath(path)
         CURRENT['path'] = path
         # 这个视频第一次打开时建一份自己的播放头 / 调度状态；
@@ -4571,14 +4728,9 @@ class Handler(BaseHTTPRequestHandler):
         save_state()
         info = probe(path)
         st = get_state(path)
-        if seed and not project_owns(path) and not owner_of(path) and \
-                os.path.normcase(path) == os.path.normcase(os.path.join(ROOT, 'annot.mp4')):
-            bootstrap_annot(path)
-            st = get_state(path)
         tok = token_for(path)
-        proxy_path = os.path.join(CACHE_DIR,
-                                  hashlib.sha1(key_of(path).encode()).hexdigest()[:16] + '.mp4')
-        proxy_token = token_for(proxy_path) if os.path.exists(proxy_path) else None
+        proxy_path = _locate('proxy', path)
+        proxy_token = token_for(proxy_path) if proxy_path and os.path.exists(proxy_path) else None
         gi = gap_info(path)
         with STATE_LOCK:
             state_out = dict(time=st.get('time', 0), viewStart=st.get('viewStart', 0),
@@ -4806,6 +4958,13 @@ class Handler(BaseHTTPRequestHandler):
             j = project_read(path)
         except Exception as e:
             return self._json({'cancelled': True, 'error': str(e)[:300]})
+        # 二期（§8.2）：项目里登记过数据，但项目文件夹不在 —— 明确报错，不去老位置找。
+        root = os.path.splitext(path)[0]
+        if (j.get('assets') or []) and not os.path.isdir(root):
+            return self._json({
+                'cancelled': True,
+                'error': ('项目文件夹不存在：%s。数据只能在项目文件夹里，'
+                          '请先把数据收拢回来再打开。' % root)}, 409)
         with PROJ_LOCK:
             old_main = PROJECT['main']
             old_path = PROJECT['path']
@@ -4823,7 +4982,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._json({'cancelled': True, 'error': '装项目失败：%s' % e})
         # 空项目（还没放视频）没有可装的状态，只把项目信息带回去
-        out = self._open_video(main, seed=False) if main else {}
+        out = self._open_video(main) if main else {}
         ro = project_readonly(path)
         if legacy:
             # 老项目（第一视频时间）→ 时间轴时间：转换完立刻写回，并留一份原文件备份
@@ -5063,14 +5222,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_pose_exp(self, q=None):
         """10s 姿态算法对比实验数据（由 pose_exp.py 生成）。"""
-        # ★ 2026-12-10：这份文件三期搬迁时挪到了 _exp/，这里补一个回退查找，
-        #   免得「还没跑人形检测」时页面连离线那份都读不到。
-        f = os.path.join(ROOT, 'pose_exp_results.json')
-        if not os.path.exists(f):
-            alt = os.path.join(ROOT, '_exp', 'pose_exp_results.json')
-            if os.path.exists(alt):
-                f = alt
-        if not os.path.exists(f):
+        # 实验产出只认项目文件夹的 exp/（pose_exp.py 现在写这里），不回退程序目录。
+        root = project_dir()
+        f = os.path.join(root, 'exp', 'pose_exp_results.json') if root else ''
+        if not f or not os.path.exists(f):
             return self._json({'ok': False, 'error': '还没有实验数据，先运行 pose_exp.py'})
         try:
             with open(f, encoding='utf-8') as fh:
@@ -5176,9 +5331,9 @@ class Handler(BaseHTTPRequestHandler):
         只写 sig/pose_tracks_<变体>.json，不碰 app_state / 人标。
         """
         variant = (b or {}).get('variant') or ''
-        f = pose_tracks_file(variant)
+        f = pose_tracks_file(variant, self._b_path(b))
         if not f:
-            return self._json({'ok': False, 'error': '变体名不合法'})
+            return self._json({'ok': False, 'error': '变体名不合法或没有项目'})
         rows = (b or {}).get('rows') or []
         if not isinstance(rows, list) or not rows:
             return self._json({'ok': False, 'error': '没有轨迹数据'})
@@ -5198,9 +5353,11 @@ class Handler(BaseHTTPRequestHandler):
              'rows': rows, 'foot': foot,
              'saved': time.strftime('%Y-%m-%d %H:%M:%S')}
         try:
-            os.makedirs(SIGNAL_DIR, exist_ok=True)
+            d = os.path.dirname(f)
+            if d:
+                os.makedirs(d, exist_ok=True)
             # ★ 临时文件名必须唯一：固定用 f + '.tmp' 时，两个并发 dump
-            #   （两个变体同时算完 / 另一会话的隔离服务指向同一个 SIGNAL_DIR）
+            #   （两个变体同时算完 / 另一会话的隔离服务指向同一个目录）
             #   会各自 open 同一个 tmp 交替写，内容交错 → 落盘 JSON 解析失败。
             #   2026-12-07 实测两个变体的落盘文件都坏了（出现 `0.` 这种半截数字、
             #   关键点数组元素个数不对），就是这个原因。
@@ -5260,7 +5417,9 @@ class Handler(BaseHTTPRequestHandler):
         stamp = time.strftime('%Y-%m-%d %H:%M:%S')
         j = {'schema': 1, 'variant': b.get('variant'), 'saved': stamp, 'data': data}
         try:
-            os.makedirs(IDLABEL_DIR, exist_ok=True)
+            d = os.path.dirname(f)
+            if d:
+                os.makedirs(d, exist_ok=True)
             # 临时名必须唯一（两个标签页 / 隔离服务指向同一个目录会互相踩）
             tmp = '%s.%d.%s.tmp' % (f, os.getpid(),
                                     time.strftime('%H%M%S') + str(id(j) % 100000))
@@ -5308,8 +5467,9 @@ class Handler(BaseHTTPRequestHandler):
         variant = (q.get('variant') or [''])[0] if q else ''
         src = pose_tracks_file(variant)
         if not src:
-            return self._json({'ok': False, 'error': '变体名不合法'})
-        idx = use_proj(os.path.join(SIGNAL_DIR, 'idlabel_%s' % variant, 'index.json'))
+            return self._json({'ok': False, 'error': '变体名不合法或没有项目'})
+        d = _locate('idlabel_thumbs', None, variant=variant)
+        idx = os.path.join(d, 'index.json') if d else ''
         if not os.path.isfile(src):
             return self._json({'ok': False, 'error': '轨迹落盘文件不存在'})
         if not os.path.isfile(idx):
@@ -5828,10 +5988,14 @@ class Handler(BaseHTTPRequestHandler):
         if not path:
             return self._json({'error': 'no video'}, 400)
         st = get_state(path)
-        os.makedirs(LABEL_DIR, exist_ok=True)
+        root = project_dir()
+        if not root:
+            return self._json({'error': '还没有打开项目：导出表只能写进项目文件夹'}, 409)
+        outdir = os.path.join(root, 'manual_labels')
+        os.makedirs(outdir, exist_ok=True)
         name = os.path.splitext(os.path.basename(path))[0]
         ts = time.strftime('%Y%m%d_%H%M%S')
-        out = os.path.join(LABEL_DIR, '%s_%s.csv' % (name, ts))
+        out = os.path.join(outdir, '%s_%s.csv' % (name, ts))
         dur = 0.0
         try:
             dur = probe(path)['duration']
@@ -6071,7 +6235,7 @@ class Handler(BaseHTTPRequestHandler):
         if is_proj:
             project_remember()
         save_state()
-        out = self._open_video(new_main, seed=False)
+        out = self._open_video(new_main)
         if is_proj:
             project_write(force=True)     # 项目文件的 main 也要跟着改，否则刷新又回到旧主视频
         out['removed'] = trs[0].get('name') or os.path.basename(old)
@@ -6155,7 +6319,7 @@ class Handler(BaseHTTPRequestHandler):
         if is_proj:
             project_remember()
         save_state()
-        out = self._open_video(new_main, seed=False)
+        out = self._open_video(new_main)
         if is_proj:
             project_write(force=True)     # 项目文件的 main 也要跟着改，否则刷新又回到旧主视频
         out['moved'] = trs[0].get('name') or os.path.basename(old)
@@ -6187,9 +6351,11 @@ class Handler(BaseHTTPRequestHandler):
             crop = None
         ckey = '' if not crop else '|%s' % ','.join('%.3f' % x for x in crop)
         k = hashlib.sha1(('%s|%.2f|%d%s' % (key_of(path), t, w, ckey)).encode()).hexdigest()[:20]
-        out = os.path.join(CACHE_DIR, 'thumb_%s.jpg' % k)
+        out = _locate('thumb', path, name='%s.jpg' % k)
+        if not out:
+            return self._json({'error': '还没有打开项目：缩略图缓存只能写进项目文件夹'}, 409)
         if not (os.path.isfile(out) and os.path.getsize(out) > 300):
-            os.makedirs(CACHE_DIR, exist_ok=True)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
             tmp = out + '.%d.part.jpg' % threading.get_ident()
             vf = []
             if crop:
@@ -6457,6 +6623,32 @@ def already_running(port):
         return False
 
 
+def acquire_server_lock():
+    """默认实例的单实例锁（A9）：两个实例共用状态文件会互相抹数据。
+
+    用 Windows 文件锁，进程退出自动释放；`--port` 指定的测试实例不加锁，
+    方便离线实验独立跑。返回打开的文件对象（要一直持有），拿不到返回 None。
+    """
+    p = os.path.join(ROOT, '.server.lock')
+    try:
+        f = open(p, 'a+')
+        import msvcrt
+        f.seek(0)                     # 固定锁第 0 个字节，否则两个实例会锁到不同偏移
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            f.close()
+            return None
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()))
+        f.flush()
+        return f
+    except Exception as e:
+        glog('[启动] 单实例锁不可用：%s' % e)
+        return True           # 锁本身不可用时不阻止启动
+
+
 def main():
     global STATE, STATE_FILE
     argv = sys.argv[1:]
@@ -6493,6 +6685,12 @@ def main():
         print('服务已在运行，直接打开：%s' % url)
         webbrowser.open(url)
         return
+    _server_lock = None
+    if force_port is None:
+        _server_lock = acquire_server_lock()
+        if not _server_lock:
+            print('已有另一个实例在运行（.server.lock 被占用），本进程退出。')
+            return
     port = force_port or free_port()
 
     # ---- 防火墙：只在规则不存在时加一次，之后启动零打扰 ----

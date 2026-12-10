@@ -26,6 +26,8 @@ import numpy as np
 import cv2
 import onnxruntime as ort
 
+import _t_paths as P
+
 ROOT = Path('P:/tracknet')
 VAR = 'ylp640_256'
 VW, VH = 1920.0, 1080.0
@@ -34,7 +36,7 @@ MIN_CONF = 0.30
 MASK_THR = 0.5
 MIN_IN_PX = 15
 MIN_MASK_AREA = 100
-OUT = ROOT / 'sig' / ('chroma_lab3_%s.npz' % VAR)
+OUT = P.PROJ_DIR / 'cache' / ('chroma_lab3_%s.npz' % VAR)
 MODEL = ROOT / 'models/pose_estimation_mediapipe_2023mar.onnx'
 
 NOSE, EYE_L, EYE_R, EAR_L, EAR_R = 0, 1, 2, 3, 4
@@ -136,7 +138,7 @@ def seg_masks(e, x0, y0, w, h):
 
 
 def main():
-    LB = json.load(open(ROOT / 'labels' / ('identity_labels_%s.json' % VAR), encoding='utf-8'))
+    LB = json.load(open(P.idlab_json(VAR), encoding='utf-8'))
     ASSIGN = {int(k): v for k, v in LB['data']['assign'].items()}
     SEG_OF_FRAME = {t: [(s['f0'], s['f1'], i, s['who']) for i, s in enumerate(v)] for t, v in ASSIGN.items()}
 
@@ -146,7 +148,7 @@ def main():
                 return i, w, f0, f1
         return None
 
-    PT = json.load(open(ROOT / 'sig' / ('pose_tracks_%s.json' % VAR), encoding='utf-8'))
+    PT = json.load(open(P.pose_json(VAR), encoding='utf-8'))
     ROWS = PT['rows']
     print('追踪 %d 帧 / %d 检测；人标 %d 号' % (len(ROWS), PT['n_det'], len(ASSIGN)))
 
@@ -168,7 +170,7 @@ def main():
     sess = ort.InferenceSession(str(MODEL), providers=['CPUExecutionProvider'])
     iname = sess.get_inputs()[0].name
 
-    cap = cv2.VideoCapture(str(ROOT / 'annot.mp4'))
+    cap = cv2.VideoCapture(str(P.VIDEO))
     META = []
     NA = []; NI = []
     MA3 = []; MI3 = []

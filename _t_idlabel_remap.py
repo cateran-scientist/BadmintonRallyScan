@@ -15,19 +15,38 @@
 
   低置信度的号（J < 0.85）整条不迁 —— 迁错比丢掉更糟，那些帧会退回「未分配」让用户重标。
 
-用法：venv\\Scripts\\python.exe _t_idlabel_remap.py [--apply]
+用法（路径全部由参数决定）：
+  python _t_idlabel_remap.py [--old-idx 旧索引] [--new-idx 新索引] [--labels 人标] [--apply]
   不带 --apply 只打印方案（不写盘）。
 """
+import argparse
+import glob
 import json
 import os
 import shutil
 import sys
 import time
 
-ROOT = 'P:/tracknet'
-OLD_IDX = ROOT + '/sig/idlabel_ylp640_256_prev45/index.json'
-NEW_IDX = ROOT + '/sig/idlabel_ylp640_256/index.json'
-LABELS = ROOT + '/labels/identity_labels_ylp640_256.json'
+import _t_paths as TP
+
+_ap = argparse.ArgumentParser()
+_ap.add_argument('--old-idx', default=None, help='默认取只读项目文件夹的缩略图索引')
+_ap.add_argument('--new-idx', default=None, help='默认取当前项目文件夹的缩略图索引')
+_ap.add_argument('--labels', default=None, help='默认取当前项目的人标活文件')
+_ap.add_argument('--variant', default='ylp640_256')
+_ap.add_argument('--apply', action='store_true')
+_A = _ap.parse_known_args()[0]
+V = _A.variant
+OLD_IDX = _A.old_idx
+if not OLD_IDX:
+    hits = sorted(glob.glob(str(TP.PROJ_DIR.parent / 'annot_人物标记_只读项目文件.tnproj' /
+                               'thumbs' / ('thumbs_*_%s' % V) / 'index.json')))
+    OLD_IDX = hits[0] if hits else ''
+NEW_IDX = _A.new_idx
+if not NEW_IDX:
+    hits = sorted(glob.glob(str(TP.PROJ_DIR / 'thumbs' / ('thumbs_*_%s' % V) / 'index.json')))
+    NEW_IDX = hits[0] if hits else ''
+LABELS = _A.labels or str(TP.idlab_json(V))
 MIN_J = 0.85
 
 
@@ -62,7 +81,13 @@ def build_map(O, N):
 
 
 def main():
-    apply = '--apply' in sys.argv
+    apply = _A.apply
+    if not OLD_IDX or not os.path.isfile(OLD_IDX):
+        print('旧索引不存在，请用 --old-idx 指定：%s' % OLD_IDX)
+        return 2
+    if not NEW_IDX or not os.path.isfile(NEW_IDX):
+        print('新索引不存在，请用 --new-idx 指定：%s' % NEW_IDX)
+        return 2
     O, ometa = load_sets(OLD_IDX)
     N, nmeta = load_sets(NEW_IDX)
     if ometa.get('src_bytes') == nmeta.get('src_bytes'):
@@ -148,9 +173,9 @@ def main():
         return 0
 
     # 备份后用「逐帧」结果替换整份标注：旧号在新数据里已经没有意义，留着只会污染
-    os.makedirs(ROOT + '/.workbuddy/backup', exist_ok=True)
-    bk = '%s/.workbuddy/backup/identity_labels_ylp640_256.preRemap-%s.json' \
-         % (ROOT, time.strftime('%m%d-%H%M%S'))
+    bakd = TP.PROJ_DIR / 'bak'
+    bakd.mkdir(parents=True, exist_ok=True)
+    bk = str(bakd / ('identity_labels_%s.preRemap-%s.json' % (V, time.strftime('%m%d-%H%M%S'))))
     shutil.copy2(LABELS, bk)
     lab['assign'] = norm
     lab['updated'] = time.strftime('%Y-%m-%dT%H:%M:%S')

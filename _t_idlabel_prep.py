@@ -12,41 +12,91 @@
   - 取像素用原始 1920×1080（不是 640×360 推理分辨率）——远端 41 px 的框在 640 上认不出人。
   - bbox 是 pose_tracks 落盘里的归一化 [x1,y1,x2,y2]，乘上原片宽高即可。
   - 统一高度 64 px（按框比例缩，不拉伸），外扩 8% 宽 / 3% 高，免得裁掉鞋和手。
-  - 输出 sig/idlabel_<变体>/<帧号>_<追踪号>.jpg，帧号 = round(t × fps)。
+  - 输出 thumbs_<变体>/<帧号>_<追踪号>.jpg，帧号 = round(t × fps)。
 
-用法：venv\\Scripts\\python.exe _t_idlabel_prep.py [--variant ylp640_256] [--force]
+2026-12-10 改造（重跑追踪后重建缩略图）：
+  - 默认读项目文件夹 `annot.tnproj/pose/` 里的新轨迹，不再写死 `sig/`。
+  - 给 --old-track 时，帧号+追踪号同名但框坐标变了的图会自动重裁；框没变的直接留用。
+  - --prune 删掉不在新索引里的旧图；--prune-backup 改为移到 bak/（默认，可回退）。
+  - 索引 / meta 的 src_bytes、src_n_det、src_n_ids 跟随新轨迹文件。
+
+用法：
+  python _t_idlabel_prep.py                       # 只生成索引（干跑）
+  python _t_idlabel_prep.py --prune-backup        # 留用没变的、重裁变框的、新增缺的、移走多余的
+  python _t_idlabel_prep.py --force               # 全部重裁
+  python _t_idlabel_prep.py --index-only          # 只重写 index.json
 """
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
 
 import cv2
 
-ROOT = Path('P:/tracknet')
+import _t_paths as TP
+
+TB = TP.PROJ_DIR          # 项目文件夹（--project 决定，默认 annot.tnproj）
+ROOT = TP.ROOT
 THUMB_H = 64          # 缩略图高度（像素），页面按这个高度等比显示
 MX = 0.08             # 左右各外扩 8% 框宽
 MY = 0.03             # 上下各外扩 3% 框高
 QUALITY = 86
 
 
-def main():
-    argv = sys.argv[1:]
-    variant = 'ylp640_256'
-    if '--variant' in argv:
-        variant = argv[argv.index('--variant') + 1]
-    force = '--force' in argv
+def _first(pat_list, fallback=None):
+    for d, pat in pat_list:
+        if d.is_dir():
+            for p in sorted(d.glob(pat)):
+                return p
+    return fallback
 
-    src = ROOT / 'sig' / ('pose_tracks_%s.json' % variant)
-    if not src.is_file():
-        print('缺轨迹落盘文件：%s' % src)
+
+def bkey(bbox):
+    return ','.join('%.6f' % float(x) for x in bbox)
+
+
+def parse_args(argv):
+    opt = dict(project=None, variant='ylp640_256', track=None, video=None, out_dir=None,
+               old_track=None, fps=None, prune=False, prune_backup=True,
+               force=False, index_only=False, plan_only=False)
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ('--prune', '--prune-backup', '--force', '--index-only', '--plan-only'):
+            key = a[2:].replace('-', '_')
+            opt[key] = True
+            i += 1
+        elif a == '--delete':            # 明确要求直接删，不做备份
+            opt['prune'] = True
+            opt['prune_backup'] = False
+            i += 1
+        elif a.startswith('--'):
+            key = a[2:].replace('-', '_')
+            if key not in opt:
+                raise SystemExit('未知参数：%s' % a)
+            opt[key] = argv[i + 1]
+            i += 2
+        else:
+            raise SystemExit('未知参数：%s' % a)
+    return opt
+
+
+def main():
+    opt = parse_args(sys.argv[1:])
+    variant = opt['variant']
+
+    src = Path(opt['track']) if opt['track'] else _first(
+        [(TB / 'pose', 'pose_tracks_*_%s.json' % variant)])
+    if not src or not src.is_file():
+        print('项目文件夹里缺轨迹：%s / pose/pose_tracks_*_%s.json' % (TB, variant))
         return 2
     tr = json.load(open(src, encoding='utf-8'))
-    video = tr.get('path') or str(ROOT / 'annot.mp4')
-    fps = float(tr.get('fps') or 30.0)
+    video = opt['video'] or tr.get('path') or str(TP.VIDEO)
+    fps = float(opt['fps'] or tr.get('fps') or 30.0)
     rows = tr.get('rows') or []
-    print('轨迹落盘：%s' % src.name)
+    print('轨迹落盘：%s' % src)
     print('视频：%s' % video)
     print('帧：%d / 检测：%d / 追踪号：%d / fps %.1f'
           % (len(rows), tr.get('n_det') or 0, tr.get('n_ids') or 0, fps))
@@ -60,10 +110,78 @@ def main():
         if lst:
             need[f] = lst
     n_want = sum(len(v) for v in need.values())
+    need_set = {(f, tid) for f, lst in need.items() for tid, _bb in lst}
     print('要生成 %d 张（%d 帧有检测）' % (n_want, len(need)))
 
-    out_dir = ROOT / 'sig' / ('idlabel_%s' % variant)
+    out_dir = Path(opt['out_dir']) if opt['out_dir'] else _first(
+        [(TB / 'thumbs', 'thumbs_*_%s' % variant)],
+        TB / 'thumbs' / ('thumbs_v%s_%s' % (TP.fp8(video), variant)))
     out_dir.mkdir(parents=True, exist_ok=True)
+    print('缩略图目录：%s' % out_dir)
+
+    # 旧轨迹：判断「同名图还能不能留」。框坐标完全一样才留，否则重裁。
+    old_map = {}
+    if opt['old_track']:
+        old_p = Path(opt['old_track'])
+        if old_p.is_file():
+            ot = json.load(open(old_p, encoding='utf-8'))
+            for r in ot.get('rows') or []:
+                f = int(round(float(r['t']) * fps))
+                for d in (r.get('dets') or []):
+                    bb = d.get('bbox')
+                    if bb and len(bb) >= 4:
+                        old_map[(f, int(d['id']))] = bkey(bb)
+            print('旧轨迹：%s（%d 个检测）' % (old_p, len(old_map)))
+        else:
+            print('旧轨迹不存在，全部按「已存在就跳过」处理：%s' % old_p)
+    changed = set()
+    if old_map:
+        for f, lst in need.items():
+            for tid, bb in lst:
+                if old_map.get((f, tid)) != bkey(bb):
+                    changed.add((f, tid))
+        print('同名但框变了、需要重裁：%d 张' % len(changed))
+
+    # 先处理多余旧图：不在新索引里的
+    existing = {}
+    for p in out_dir.glob('*.jpg'):
+        try:
+            a, b = p.stem.split('_')
+            existing[(int(a), int(b))] = p
+        except ValueError:
+            continue
+    extra = [k for k in existing if k not in need_set]
+    print('现有 jpg %d 张；不在新索引里的 %d 张' % (len(existing), len(extra)))
+    if opt['prune'] and extra:
+        bakd = TB / 'bak' / ('thumbs_removed_%s' % time.strftime('%Y%m%d_%H%M%S'))
+        if opt['prune_backup']:
+            bakd.mkdir(parents=True, exist_ok=True)
+        n_del = 0
+        for k in extra:
+            p = existing[k]
+            try:
+                if opt['prune_backup']:
+                    shutil.move(str(p), str(bakd / p.name))
+                else:
+                    p.unlink()
+                n_del += 1
+            except OSError as e:
+                print('删图失败 %s：%s' % (p, e))
+        print('已移走/删除多余图 %d 张%s'
+              % (n_del, ('，备份在 %s' % bakd) if opt['prune_backup'] else ''))
+    elif extra:
+        print('（加 --prune 才会移走多余图）')
+
+    # 计划核对：留用 / 重裁 / 新增，先算清楚再动图
+    keep = [k for k in need_set if k in existing and k not in changed
+            and existing[k].stat().st_size > 300]
+    recrop = [k for k in need_set if k in existing and
+              (k in changed or existing[k].stat().st_size <= 300)]
+    new = [k for k in need_set if k not in existing]
+    print('计划：留用 %d / 重裁 %d / 新增 %d / 移走 %d'
+          % (len(keep), len(recrop), len(new), len(extra)))
+    if opt['plan_only']:
+        return 0
 
     # 给页面用的轻量索引：只列「每个追踪号有哪些帧」，页面上 t = f / fps。
     # 不直接让页面读 pose_tracks_*.json —— 那个 10.6 MB，里面 17 个关键点占大头，
@@ -92,7 +210,7 @@ def main():
     assert back['n_ids'] == len(tracks) and len(back['tracks']) == len(tracks), '索引回读不一致'
     print('索引：%s（%d 号 / %d 帧，%.1f KB）'
           % (idx_path.name, len(tracks), index['n_frames'], idx_path.stat().st_size / 1024.0))
-    if '--index-only' in argv:
+    if opt['index_only']:
         return 0
 
     cap = cv2.VideoCapture(video)
@@ -122,7 +240,8 @@ def main():
             continue
         for tid, bb in need[fi]:
             dst = out_dir / ('%d_%d.jpg' % (fi, tid))
-            if dst.is_file() and dst.stat().st_size > 300 and not force:
+            if (dst.is_file() and dst.stat().st_size > 300 and not opt['force']
+                    and (fi, tid) not in changed):
                 skipped += 1
                 continue
             x1, y1, x2, y2 = [float(v) for v in bb[:4]]
@@ -167,7 +286,7 @@ def main():
             print('回读失败：%s' % p)
             return 1
     print('完成：新生成 %d / 已存在跳过 %d / 异常 %d，共 %d 张，用时 %.0f s'
-          % (made, skipped, bad, made + skipped, time.time() - t0))
+          % (made, skipped, bad, len(list(out_dir.glob('*.jpg'))), time.time() - t0))
     print('输出目录：%s' % out_dir)
     return 0
 

@@ -1,14 +1,32 @@
-/* 用「页面里那份代码」离线生成新轨迹，落盘到 sig/pose_tracks_ylp640_256.json。
-   为什么可以离线生成：2026-12-09 校验过，离线用 _t_hi.json 复刻页面的追踪，
-   18646 个检测的追踪号与页面 dump 的文件**逐个相同**（0 处不同）。
-   用法：node _t_dump_new_tracks.cjs [--write]
+/* 用「页面里那份代码」离线生成新轨迹，落盘到项目文件夹的 pose/。
+   路径全部由参数决定（--project / --video / --hi / --data / --out / --old）：
+     node _t_dump_new_tracks.cjs [--project 项目文件] [--video 视频] [--write]
+   默认输出 pose_tracks_v<指纹8位>_ylp640_256.json，不再写程序目录。
 */
 const fs = require('fs');
-const PROD = require('./_t_track_extract.js');
-const HI = JSON.parse(fs.readFileSync('_t_hi.json', 'utf8'));
-const D = JSON.parse(fs.readFileSync('pose_exp_results.json', 'utf8'));
+const crypto = require('crypto');
+const pathMod = require('path');
+
+function arg(name, def) {
+  const i = process.argv.indexOf(name);
+  return (i >= 0 && process.argv[i + 1]) ? process.argv[i + 1] : def;
+}
+const PROJECT = arg('--project', 'P:/guoxi/SynologyDrive/Desktop/badminton/annot.tnproj.json');
+const PROJ = PROJECT.replace(/\.json$/i, '');
+const VIDEO = arg('--video', 'P:/tracknet/annot.mp4');
+function fp8(p) {
+  const fd = fs.openSync(p, 'r');
+  const buf = Buffer.alloc(1 << 20);
+  const n = fs.readSync(fd, buf, 0, buf.length, 0);
+  fs.closeSync(fd);
+  return crypto.createHash('sha1').update(buf.slice(0, n)).digest('hex').slice(0, 8);
+}
 const F = 30;
-const OUT = 'sig/pose_tracks_ylp640_256.json';
+const HI_PATH = arg('--hi', 'P:/tracknet/_t_hi.json');
+const DATA_PATH = arg('--data', pathMod.join(PROJ, 'exp/pose_exp_results.json'));
+const OUT = arg('--out', pathMod.join(PROJ, 'pose/pose_tracks_v' + fp8(VIDEO) + '_ylp640_256.json'));
+const HI = JSON.parse(fs.readFileSync(HI_PATH, 'utf8'));
+const D = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
 const rowsRaw = D.people.ylp640_256;
 const applyH = (H, x, y) => {
   const d = H[2][0] * x + H[2][1] * y + H[2][2];
@@ -54,39 +72,45 @@ for (const [t, cur] of R.tracks){
 const nDet = rows.reduce((s, r) => s + r.dets.length, 0);
 const ids = new Set();
 for (const r of rows) for (const d of r.dets) ids.add(d.id);
-const j = {schema: 1, variant: 'ylp640_256', path: 'P:\\tracknet\\annot.mp4',
+const j = {schema: 1, variant: 'ylp640_256', path: VIDEO.replace(/\//g, '\\'),
            fps: 30, n_frames: rows.length, n_det: nDet, n_ids: ids.size,
            rows, foot: R.foot.map(f => [+f[0].toFixed(3), +f[1].toFixed(4), f[2]]),
            saved: new Date().toISOString().slice(0, 19).replace('T', ' ')};
 
 /* 与旧文件逐框比对，确认「哪些框还在、号变了多少」 */
-const OLD = JSON.parse(fs.readFileSync(OUT, 'utf8'));
-const key = b => b.map(x => x.toFixed(6)).join(',');
-const oldId = new Map();          /* 帧 → {bbox: id} */
-for (const r of OLD.rows){
-  const f = Math.round(r.t * F);
-  const m = new Map();
-  for (const d of r.dets) m.set(key(d.bbox), d.id);
-  oldId.set(f, m);
-}
+const OLD_PATH = arg('--old', OUT);
 let same = 0, moved = 0, gone = 0;
-for (const r of rows){
-  const f = Math.round(r.t * F), m = oldId.get(f) || new Map();
-  for (const d of r.dets){
-    const k = key(d.bbox);
-    if (!m.has(k)) continue;
-    if (m.get(k) === d.id) same++; else moved++;
+if (fs.existsSync(OLD_PATH)) {
+  const OLD = JSON.parse(fs.readFileSync(OLD_PATH, 'utf8'));
+  const key = b => b.map(x => x.toFixed(6)).join(',');
+  const oldId = new Map();          /* 帧 → {bbox: id} */
+  for (const r of OLD.rows){
+    const f = Math.round(r.t * F);
+    const m = new Map();
+    for (const d of r.dets) m.set(key(d.bbox), d.id);
+    oldId.set(f, m);
   }
-}
-for (const [f, m] of oldId) {
-  const keep = new Set((rows.find(r => Math.round(r.t * F) === f) || {dets: []}).dets.map(d => key(d.bbox)));
-  for (const k of m.keys()) if (!keep.has(k)) gone++;
+  for (const r of rows){
+    const f = Math.round(r.t * F), m = oldId.get(f) || new Map();
+    for (const d of r.dets){
+      const k = key(d.bbox);
+      if (!m.has(k)) continue;
+      if (m.get(k) === d.id) same++; else moved++;
+    }
+  }
+  for (const [f, m] of oldId) {
+    const keep = new Set((rows.find(r => Math.round(r.t * F) === f) || {dets: []}).dets.map(d => key(d.bbox)));
+    for (const k of m.keys()) if (!keep.has(k)) gone++;
+  }
+  console.log('与旧文件比：号不变 %d，号变了 %d，被去掉的框 %d', same, moved, gone);
+} else {
+  console.log('没有可比的旧文件：%s', OLD_PATH);
 }
 console.log('新轨迹：%d 帧 / %d 检测 / %d 个号', rows.length, nDet, ids.size);
-console.log('与旧文件比：号不变 %d，号变了 %d，被去掉的框 %d', same, moved, gone);
 if (process.argv.includes('--write')){
+  fs.mkdirSync(pathMod.dirname(OUT), {recursive: true});
   const bak = OUT + '.bak_' + new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  if (!fs.existsSync(bak)) fs.copyFileSync(OUT, bak);
+  if (fs.existsSync(OUT) && !fs.existsSync(bak)) fs.copyFileSync(OUT, bak);
   fs.writeFileSync(OUT, JSON.stringify(j), {encoding: 'utf8'});
   console.log('已写入', OUT, '（备份', bak, '）');
 } else {

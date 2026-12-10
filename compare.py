@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""对齐两份回合结果，输出对照表"""
-import csv
+"""对齐两份回合结果，输出对照表。
 
-MINE = r'P:\tracknet\out10m\rallies.csv'
-THEIRS = r'P:\tracknet\outFriend\rallies.csv'
-OUT = r'P:\tracknet\compare10m.csv'
+用法：python compare.py --mine 我方.csv --theirs 对方.csv --out 对照.csv
+路径全部由参数传入，不再写死。
+"""
+import argparse
+import csv
 
 
 def load_mine(path):
@@ -28,9 +29,14 @@ def overlap(a, b):
     return max(0.0, min(a[2], b[2]) - max(a[1], b[1]))
 
 
-def main():
-    mine = load_mine(MINE)
-    theirs = load_theirs(THEIRS)
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--mine', required=True)
+    ap.add_argument('--theirs', required=True)
+    ap.add_argument('--out', required=True)
+    a = ap.parse_args(argv)
+    mine = load_mine(a.mine)
+    theirs = load_theirs(a.theirs)
     used = set()
     rows = []
     for m in mine:
@@ -53,7 +59,7 @@ def main():
             continue
         rows.append(['', '', '', '', t[0], '%.2f' % t[1], '%.2f' % t[2],
                      '%.2f' % (t[2] - t[1]), '', t[3], t[4], t[5]])
-    with open(OUT, 'w', newline='', encoding='utf-8-sig') as f:
+    with open(a.out, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f)
         w.writerow(['我方#', '我方起', '我方止', '我方时长', '朋友#', '朋友起', '朋友止',
                     '朋友时长', '重叠秒', '朋友判据', '朋友评分', '疑似击球数'])

@@ -5,14 +5,16 @@
   python _t_idlabel_export.py <项目文件> <输出路径> [变体名，默认 ylp640_256]
 
 例：
-  python _t_idlabel_export.py "P:\\guoxi\\SynologyDrive\\Desktop\\annot_人物标记_只读项目文件.tnproj.json.bak_1209_175430" "P:\\tracknet\\labels\\identity_labels_B45.json"
+  python _t_idlabel_export.py "P:\\...\\annot_人物标记_只读项目文件.tnproj.json.bak_1209_175430" "P:\\...\\annot.tnproj\\cache\\identity_labels_B45.json"
 
-输出文件的结构与 labels/identity_labels_<变体>.json 完全一致，可以直接被页面读。
+输出文件的结构与项目里 cache/identity_labels_<指纹8位>_<变体>.json 完全一致，可以直接被页面读。
 注意：导出的是哪一版编号，就必须配哪一版轨迹，见项目管理任务书 §4.5。
 """
 import json
 import os
 import sys
+
+import _t_paths as TP
 
 
 def seg_stats(asg):
@@ -37,9 +39,11 @@ def main():
         print('这个项目文件里没有 %s 的身份标注' % variant)
         return 1
     nid, nseg, frames = seg_stats(body['data']['assign'])
-    if os.path.abspath(dst) == os.path.abspath(
-            os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         'labels', 'identity_labels_%s.json' % variant)):
+    try:
+        live = str(TP.idlab_json(variant))
+    except FileNotFoundError:
+        live = ''
+    if live and os.path.abspath(dst) == os.path.abspath(live):
         print('拒绝直接覆盖当前活文件；请换一个输出名，核对后再手动替换。')
         return 1
     d = os.path.dirname(os.path.abspath(dst))

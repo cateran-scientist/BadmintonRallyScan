@@ -20,10 +20,12 @@ import sys
 
 import numpy as np
 
+import _t_paths as TP
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
-STATE = os.path.join(ROOT, 'app_state.json')
-SPEC = os.path.join(ROOT, 'sig', 'vp5_spec.npy')
-OUT = os.path.join(ROOT, 'sig', 'audio_front.json')
+STATE = os.path.join(ROOT, 'app_state.json')          # 会话状态留在程序目录
+SPEC = str(TP.PROJ_DIR / 'exp' / 'vp5_spec.npy')
+OUT = str(TP.out('audio_front.json'))
 
 SR, WIN, HOP = 16000, 384, 160
 FP = SR / HOP                    # 100 帧/秒
@@ -35,7 +37,9 @@ FC = np.array([200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000,
 
 def load_marks():
     st = json.load(open(STATE, encoding='utf-8'))
-    ent = [v for v in st.values() if isinstance(v, dict) and 'annot.mp4' in (v.get('path') or '')][0]
+    want = os.path.normcase(os.path.abspath(str(TP.VIDEO)))
+    ent = [v for v in st.values() if isinstance(v, dict)
+           and os.path.normcase(os.path.abspath(v.get('path') or '')) == want][0]
     return np.array(sorted(ent['hits']), float)
 
 

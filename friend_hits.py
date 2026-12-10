@@ -22,9 +22,34 @@ SENSITIVITY = 1.17          # 与 viz_friend.py 里一致
 AUDIO_HZ, WINDOW, HOP = 16000, 384, 160
 
 
+def project_dir_of(video):
+    """按 app_state.__owners__ 找这条视频归属的项目文件夹；找不到就报错。
+
+    §14.3：不能再把结果写回程序目录的 sig/ —— 缓存必须跟着项目走。
+    """
+    owners = {}
+    try:
+        with open(os.path.join(ROOT, 'app_state.json'), encoding='utf-8') as f:
+            owners = json.load(f).get('__owners__') or {}
+    except (OSError, ValueError):
+        owners = {}
+    p = owners.get(os.path.normcase(os.path.abspath(video))) or \
+        os.environ.get('TN_PROJECT') or ''
+    if not p:
+        raise RuntimeError('视频没有归属项目，拒绝把结果写回程序目录：%s' % video)
+    return p[:-5] if p.lower().endswith('.json') else p
+
+
+def video_fp8(video):
+    h = hashlib.sha1()
+    with open(video, 'rb') as f:
+        h.update(f.read(1 << 20))
+    return h.hexdigest()[:8]
+
+
 def cache_path(video):
-    h = hashlib.sha1(os.path.normcase(os.path.abspath(video)).encode()).hexdigest()[:16]
-    return os.path.join(ROOT, 'sig', 'friend_hits_%s.json' % h)
+    return os.path.join(project_dir_of(video), 'sig',
+                        'friend_hits_v%s.json' % video_fp8(video))
 
 
 def _local_audio_hits(video, sensitivity):
@@ -90,8 +115,10 @@ def compute(video, sensitivity=SENSITIVITY):
         src = 'local'
     hits = np.asarray(hits, float).reshape(-1, 2)
     out = [[round(float(t), 2), round(float(s), 3)] for t, s in hits]
+    cp = cache_path(video)
+    os.makedirs(os.path.dirname(cp), exist_ok=True)
     json.dump(dict(video=os.path.abspath(video), sensitivity=sensitivity, src=src, hits=out),
-              open(cache_path(video), 'w', encoding='utf-8'), ensure_ascii=False)
+              open(cp, 'w', encoding='utf-8'), ensure_ascii=False)
     return out
 
 

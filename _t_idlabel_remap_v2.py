@@ -8,17 +8,37 @@
 输出：改写 labels 活文件（先备份），data.assign 变成「新号 → 段」；
       逐帧打印每个人在新编号下的段，方便肉眼核对。
 
-用法：python _t_idlabel_remap_v2.py [--write]
+用法（路径全部由参数决定，默认取当前项目文件夹）：
+  python _t_idlabel_remap_v2.py [--old 旧轨迹] [--new 新轨迹] [--labels 人标] [--write]
 """
-import json, sys, time
+import argparse
+import json
+import sys
+import time
 from collections import Counter, defaultdict
 
-VAR = 'ylp640_256'
-OLD_F = 'sig/pose_tracks_%s.json.bak_20261209' % VAR
-NEW_F = 'sig/pose_tracks_%s.json' % VAR
-LAB = 'labels/identity_labels_%s.json' % VAR
+import _t_paths as TP
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--old', default=None, help='旧巡检轨迹（默认取项目 bak/sig_backups/ 里最新的那份）')
+ap.add_argument('--new', default=None, help='新轨迹（默认 项目/pose/pose_tracks_*_<变体>.json）')
+ap.add_argument('--labels', default=None, help='人标（默认 项目/cache/identity_labels_*_<变体>.json）')
+ap.add_argument('--variant', default='ylp640_256')
+ap.add_argument('--write', action='store_true')
+a = ap.parse_args()
+
+VAR = a.variant
+NEW_F = a.new or str(TP.pose_json(VAR))
+LAB = a.labels or str(TP.idlab_json(VAR))
+if a.old:
+    OLD_F = a.old
+else:
+    cand = sorted((TP.PROJ_DIR / 'bak' / 'sig_backups').glob('pose_tracks_*%s*.bak*' % VAR))
+    if not cand:
+        raise SystemExit('项目里找不到旧轨迹，请用 --old 指定')
+    OLD_F = str(cand[-1])
 FPS = 30
-WRITE = '--write' in sys.argv
+WRITE = a.write
 
 key = lambda b: ','.join('%.6f' % x for x in b)
 OLD = json.load(open(OLD_F, encoding='utf-8'))
